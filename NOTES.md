@@ -1,5 +1,13 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
 
+## Agent handoff / active work (2026-12-04, ginkgo)
+
+**Observations:** local checkout `D:\ginkgo-ios` = `ablancob07/ios-ginkgo` branch `ginkgo` at `d41b3916ea8de9f0afd3f6fe7fd71ac4f2322837`. WSL2 has Ubuntu 24.04; `gh` 2.45.0 is authenticated as `vizPilot` with `repo` + `workflow` scopes. The user's fork is `vizPilot/ios-ginkgo` (parent `ablancob07/ios-ginkgo`); I changed its default branch from `topaz` to `ginkgo`. Its branches (`ginkgo`, `main`, `topaz`) match the original. `.github/workflows/xnu.yml` is readable on `ginkgo`, Actions permissions are `enabled: true`, but `GET /actions/workflows` returns `total_count: 0` and `POST .../xnu.yml/dispatches` returns 404. An earlier fork with that name was created via API, deleted by the user, and a background `git push` to it was launched; its result was not confirmed (no need to push now: the current fork already has the commit).
+
+**Guess (unverified):** GitHub has not indexed the workflow file since the default-branch change; a new commit on `ginkgo` should register it.
+
+**Still to do:** dispatch the `xnu` CI run and record its ID + result here. No kernel, boot image, IPSW extraction, flashing or device boot has been done in this session. iOS 16.7 userland must come from a user-supplied iPhone X 16.7.16 (20H392) IPSW; the XNU kernel builds on macOS runners (Xcode `iig`), not in WSL2.
+
 ## Agent handoff / active work (2026-10-15, latest)
 
 ### >>> UPDATE 2026-10-18 (read first, then the 10-17 handoff below) <<<
