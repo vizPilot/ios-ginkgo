@@ -6,7 +6,9 @@
 
 **Guess (unverified):** GitHub has not indexed the workflow file since the default-branch change; a new commit on `ginkgo` should register it.
 
-**Still to do:** dispatch the `xnu` CI run and record its ID + result here. No kernel, boot image, IPSW extraction, flashing or device boot has been done in this session. iOS 16.7 userland must come from a user-supplied iPhone X 16.7.16 (20H392) IPSW; the XNU kernel builds on macOS runners (Xcode `iig`), not in WSL2.
+**CI dispatched:** `xnu` run **`47424406747`** on `ginkgo` (`workflow_dispatch`, queued 2026-12-04T21:01:10Z). Inputs: `macos_version=13.5`, `kernel_config=DEVELOPMENT`, `machine_config=SWEET`, `keep_going=true`. Root cause of the earlier 404 was that GitHub had not indexed `xnu.yml` on the new default branch; after commit `dda1822` pushed to `ginkgo`, `GET /actions/workflows` listed the workflow and `POST .../dispatches` succeeded. Result of the run: **not yet known** (no kernel artifact downloaded).
+
+**Still to do:** watch run `47424406747`, download `xnu-kernel` into `xnu/out` if it passes, check for LSE atomics, then build ADT + payload + shim in WSL2. No boot image, IPSW extraction, flashing or device boot has been done in this session. iOS 16.7 userland must come from a user-supplied iPhone X 16.7.16 (20H392) IPSW; the XNU kernel builds on macOS runners (Xcode `iig`), not in WSL2.
 
 ## Agent handoff / active work (2026-10-15, latest)
 
