@@ -12,10 +12,10 @@ import adt  # noqa: E402
 # Kernel-managed RAM: above every Qualcomm XPU carve-out (see NOTES.md)
 PHYS_BASE = 0xb0000000
 MEM_SIZE = 0x4d000000
-# --highmem (phone only): the whole upper DDR bank. The topaz live FDT memory
-# node is <0x40000000 0x3bb00000>, <0x80000000 3G>, <0x1_40000000 4G>; every
-# fixed reserved-memory carve-out is below 0x63900000 and the dynamic pools are
-# limited below 4G.
+# --highmem (phone only): the whole upper DDR bank. The ginkgo (SM6125/trinket)
+# live FDT memory node layout varies by build; every fixed reserved-memory
+# carve-out is below the upper banks on stock firmware, and the dynamic pools
+# are limited below 4G. Use only with a confirmed carve-out map.
 HIGH_PHYS_BASE = 0x140000000
 HIGH_MEM_SIZE = 0x100000000
 # --midmem (phone only): the middle and upper banks as one range, 0x80000000 +
@@ -108,8 +108,8 @@ def build(seed=None, qemu=False, highmem=False, native=False, midmem=False):
         ('dram-size', u64(mem_size)),
         ('random-seed', seed),
         ('debug-enabled', u32(1)),
-        ('firmware-version', cstr('topaz-shim')),
-        ('system-firmware-version', cstr('topaz-shim')),
+        ('firmware-version', cstr('ginkgo-shim')),
+        ('system-firmware-version', cstr('ginkgo-shim')),
         # iBoot's SHA-384 of the boot manifest; /sbin/mount -P 1 exits unless
         # it exists (bind mounts /private/preboot/<hex>/usr/standalone/firmware,
         # tolerating a missing directory). Fixed stand-in value.
@@ -145,11 +145,11 @@ def build(seed=None, qemu=False, highmem=False, native=False, midmem=False):
         # with CSR_ALLOW_UNRESTRICTED_FS (vm_unix.c shared region checks).
         node('asmb', [ph(), ('lp-sip0', u64(0x6f)), ('lp-sip1', u32(1))])])
 
-    # TOPAZ SMP: only the four Cortex-A73 (gold) cores, MPIDR 0x100-0x103:
-    # the Kryo 260 Silver cores have no 16K granule, so the shim boots xnu
-    # on gold CPU 0x100 and parks the silver cluster. One cluster. The kernel defaults to one
-    # and uses cpus=N to select an initial prefix (N <= 8).
-    # QEMU retains its original single-CPU tree: its MPIDRs differ from sweet.
+    # GINKGO SMP: only the four Cortex-A73 (gold, Kryo 260) cores, MPIDR 0x100-0x103.
+    # The silver A53 cluster lacks a 16K granule, so the shim boots xnu on gold CPU 0x100
+    # and parks the silver cluster. One cluster. The kernel defaults to one and uses cpus=N
+    # to select an initial prefix (N <= 4 here).
+    # QEMU retains its original single-CPU tree: its MPIDRs differ from ginkgo.
     cpu_nodes = []
     for core in range(1 if qemu else 4):
         cpu_nodes.append(node(f'cpu{core}', [
@@ -203,7 +203,7 @@ def build(seed=None, qemu=False, highmem=False, native=False, midmem=False):
         node('wlan', [
             ph(),
             ('device_type', cstr('wlan')),
-            ('compatible', cstr('topaz,wcn3988')),
+            ('compatible', cstr('ginkgo,wcn3990')),
         ]),
         node('disp0', [
             ph(),
@@ -224,7 +224,8 @@ def build(seed=None, qemu=False, highmem=False, native=False, midmem=False):
         ('stride', u32(FB_STRIDE)),
     ])
 
-    # bsd/dev/sweet_ufs.c: the UFS host ABL leaves running (absolute physical reg).
+    # bsd/dev/sweet_ufs.c (ginkgo patch): internal eMMC (sdhci-msm v5) at 0x4744000.
+    # Node name/compatible are what the kernel driver matches on ginkgo.
     ufs = node('sweet-ufs', [
         ph(),
         ('compatible', cstr('qcom,sdhci-msm-v5')),

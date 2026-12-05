@@ -439,3 +439,20 @@ What it took today (in order): 0058 HID services (Apple IOHIDFamily-1915 user cl
      cpu_init, before arm_vm_init.
   5. panic hook at top of panic_trap_to_debugger: va_copy + _doprnt(fmt, &copy, sweet_early_putc, 16).
   Verify with tools/xnu-cc.py (compile+symbols) and patch-order simulation before the single CI run.
+
+## Agent handoff (2026-12-04, ginkgo retarget/packaging)
+
+**Observations (local):**
+- Confirmed ginkgo-specific kernel patches exist in xnu/patches/ ( 960-ginkgo-emmc-block-layer.patch through  967-ginkgo-wifi-regdomain.patch etc.). CI kernel run 47434172500 (head 9376cef, macos-15, success) artifact was already downloaded at xnu/out/kernel.development.sweet (18034528 bytes, sha256 c96cdf6e... per prior note).
+- 	ools/mkadt.py already targeted ginkgo in key places (1080x2340, eMMC/sdhci@0x4744000 node, xiaomi,ginkgo compatible) but still had topaz leftovers (firmware-version strings, SMP/WLAN comments/compatible). Updated these to ginkgo (ginkgo-shim, ginkgo SMP comment, WLAN compatible ginkgo,wcn3990).
+- Generated ginkgo ADT: shim/out/ginkgo.adt (9700 bytes) via python3 tools/mkadt.py shim/out/ginkgo.adt.
+- Generated payload: shim/out/payload-ginkgo.bin (17422656 bytes) via mkpayload.py using xnu/out/kernel.development.sweet + shim/out/ginkgo.adt with cmdline debug=0xc serial=3 cpus=4 keepsyms=1 -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30.
+- Extracted stock ginkgo DTB from local D:\ginkgo\boot.img (Android header v0, kernel_size 14250337, page 4096; appended DTB at offset 13964245, size 286092) to shim/out/stock-ginkgo.dtb for boot-image packaging.
+- Built shim/payload boot images in WSL2 (clang/aarch64-linux-gnu-gcc/mkbootimg). shim/build-ginkgo.sh expected cpio (missing in WSL) so ramdisk was created manually (minimal newc cpio.gz) and final mkbootimg steps were run manually with DTBDIR=shim/out/dtb MKBOOTIMG=mkbootimg. Outputs: shim/out/ginkgo-v0.img (18M, v0 Image+DTB appended) and shim/out/ginkgo-v2.img (18M, v2 dtb header). No phone boot/flash performed.
+- Observed existing local images D:\ginkgo\ios\ios16-root.img (17179869184 bytes) and D:\ginkgo\ios\ios16-root.simg (12144499592 bytes); provenance/tweaks not verified in this session.
+
+**Not done / needs confirmation:**
+- No device boot/flash. Flashing userdata/root would erase Android data and needs explicit user confirmation before any fastboot command.
+- Root image was not rebuilt/verified here; 	ools/mkiosroot.sh requires sudo (WSL2 password not available) and would also need user-provided mount/tweak steps.
+- shim.c still has a topaz comment but MPIDR mapping code already matches ginkgo DTB (CPUs 0-3 @0x0-0x3, 4-7 @0x100-0x103); only gold cores are used by ADT/cmdline (cpus=4).
+- Ginkgo ABL boot format (v0 vs v2) is unverified on device; both images were packaged.
