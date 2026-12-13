@@ -1,0 +1,23 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -297,6 +297,19 @@ AppleCLCD::start(IOService *provider)
+ 	fBlLevel = 0x133;                       /* panel init level (stock DT) */
+ 	fBlSent = ~0u;
+ 	fBlCall = thread_call_allocate(&AppleCLCD::blWork, this);
++	/* ginkgo: fixed panel level at boot without the backlight service.
++	 * sweetbllevel=DBV writes DCS 0x51 once here and is kept in fBlLevel,
++	 * the level restored on display-on. Absent/0 = unchanged behaviour. */
++	uint32_t blBootLevel = 0;
++	(void)PE_parse_boot_argn("sweetbllevel", &blBootLevel, sizeof(blBootLevel));
+ 	if (fDsi != NULL) {
+ 		IOLog("SWEET FB: DSI0 ctrl %#x, brightness via DCS 0x51\n", *(volatile uint32_t *)(fDsi + 0x004));
+ 		setProperty("IOMFBBrightnessLevel", (unsigned long long)(200u << 16), 32);
++		if (blBootLevel != 0) {
++			if (blBootLevel > 0x7ff) {
++				blBootLevel = 0x7ff;
++			}
++			fBlLevel = blBootLevel;
++			fBlSent = blBootLevel;
++			setPanelLevel(blBootLevel);
++		}
