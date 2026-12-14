@@ -1,0 +1,18 @@
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5669,6 +5669,14 @@
+ 		LOG("t=%u ms: *** WMI READY (fw MAC %02x:%02x:%02x:%02x:%02x:%02x) ***", g_ms, wmi_mac[0], wmi_mac[1],
+ 		    wmi_mac[2], wmi_mac[3], wmi_mac[4], wmi_mac[5]);
+ 		if (wmi_ready) {
++			/* ginkgo: ath10k sends the regulatory domain right after INIT/READY; at join
++			 * time it is too late (the firmware latched no-regdomain at INIT and rejects
++			 * VDEV_START with -1). wifi_rd=N (decimal) forces the code. */
++			uint32_t forced_rd = 0;
++			(void)PE_parse_boot_argn("wifi_rd", &forced_rd, sizeof(forced_rd));
++			uint32_t rd = forced_rd != 0 ? forced_rd : 0x6c;
++			bool rd_ok = w_set_regdomain(rd);
++			LOG("t=%u ms: wmi: REGDOMAIN %#x at READY sent %s", g_ms, rd, rd_ok ? "ok" : "FAILED");
+ 			htt_start();                        /* the host rx ring first, then the scan */
+ 		}
+ 		break;
