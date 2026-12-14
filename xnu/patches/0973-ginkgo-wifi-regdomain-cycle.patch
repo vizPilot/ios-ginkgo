@@ -1,0 +1,21 @@
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -4701,7 +4701,7 @@
+  * Boot-arg wifi_rd=N forces one code.
+  */
+ static unsigned g_join_variant;
+-static const uint32_t g_rd_cand[] = { 0x6c };
++static const uint32_t g_rd_cand[] = { 0x6c, 0x60, 0x37, 0x10, 0x64, 0x69 };
+ static uint32_t g_rd_used;
+ static const unsigned g_variants[] = { 0 };   /* the vdev start shape is not what is rejected (ginkgo tests 0966) */
+ 
+@@ -5300,7 +5300,7 @@
+ 		unsigned o = order[g_join_variant % 4];
+ 		uint32_t forced = 0;
+ 		(void)PE_parse_boot_argn("wifi_rd", &forced, sizeof(forced));
+-		g_rd_used = forced != 0 ? forced : g_rd_cand[0];
++		g_rd_used = forced != 0 ? forced : g_rd_cand[((g_join_variant - 1) / 2) % (sizeof(g_rd_cand) / sizeof(g_rd_cand[0]))];
+ 		if (o & 1) {
+ 			bool a = w_pdev_param(PDEV_PARAM_TX_CHAIN_MASK, 1);
+ 			bool b = w_pdev_param(PDEV_PARAM_RX_CHAIN_MASK, 1);
