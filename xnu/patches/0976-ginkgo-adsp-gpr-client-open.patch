@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Tue, 15 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0976: ginkgo ADSP GPR channel up on client OPEN_ACK
+
+On ginkgo (WCN3990/SM6125) the ADSP accepts our GLINK OPEN for
+"adsp_apps" (GPR/AudioReach) with OPEN_ACK but never sends its own
+OPEN, so remote_open stays false and chan_up() never becomes true.
+That leaves SPF polling/GPR disabled (SPF stays -1) and the codec/tone
+bringup never runs even though ADSP PAS/SMP2P/QRTR/pd-mapper are up.
+
+Treat a client-initiated channel as usable once OPEN_ACK is received.
+---
+ iokit/Kernel/arm/TopazAudio.cpp | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index 0000000..0000000 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -555,7 +555,14 @@ advertise_intents(struct chan *c, uint32_t count, uint32_t size)
+ static bool
+ chan_up(const struct chan *c)
+ {
+-	return c->remote_open && c->open_acked;
++	/*
++	 * ginkgo/WCN3990 ADSP: some client-initiated channels (notably
++	 * "adsp_apps" / GPR) get OPEN_ACK but the ADSP never sends its own
++	 * OPEN, so remote_open stays false and we never reach SPF/codec.
++	 * Treat our acked OPEN as usable; remote_open remains tracked.
++	 */
++	return c->open_acked && (c->open_sent || c->remote_open);
+ }
+ 
+ static bool
+-- 
+2.34.1
