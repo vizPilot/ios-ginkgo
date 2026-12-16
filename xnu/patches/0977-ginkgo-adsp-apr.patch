@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Wed, 16 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0977: ginkgo ADSP audio over APR on apr_audio_svc
+
+ginkgo DTB has no topaz GPR channel adsp_apps; the ADSP opens
+apr_audio_svc (qcom,apr_tal_rpmsg).  Ask the ADSP core service (3) for
+AVCS_CMD_ADSP_EVENT_GET_STATE on that channel, as Android q6core does,
+and log the first reply plus the service versions.  Restore the normal
+GLINK channel-up rule (remote OPEN + OPEN_ACK); 0976b's ack-only rule
+crashed the ADSP with a fatal exception on adsp_apps.  No AFE/ASM/ADM
+packets are sent until a real APR answer is observed.
+---
+ iokit/Kernel/arm/TopazAudio.cpp | 170 ++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 162 insertions(+), 8 deletions(-)
+
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -554,13 +554,7 @@
+ static bool
+ chan_up(const struct chan *c)
+ {
+-	/*
+-	 * ginkgo/WCN3990 ADSP: some client-initiated channels (notably
+-	 * "adsp_apps" / GPR) get OPEN_ACK but the ADSP never sends its own
+-	 * OPEN, so remote_open stays false and we never reach SPF/codec.
+-	 * Treat our acked OPEN as usable; remote_open remains tracked.
+-	 */
+-	return c->open_acked && (c->open_sent || c->remote_open);
++	return c->remote_open && c->open_acked;
+ }
+ 
+ static bool
+@@ -1310,6 +1304,168 @@
+ 	return true;
+ }
+ 
++/* ---------------------------------------------------------------- APR (ginkgo audio services) */
++
++/*
++ * ginkgo has no topaz "adsp_apps" GPR/AudioReach channel: its DTB declares
++ * qcom,apr_tal_rpmsg on "apr_audio_svc" (20 intents of 0x200 bytes). The ADSP
++ * opens that channel and Android's q6core asks its core service (3) with
++ * AVCS_CMD_ADSP_EVENT_GET_STATE until the audio services answer 1. Do only
++ * that here: no packets to AFE/ASM/ADM until we have seen a real APR reply.
++ */
++#define ACHAN                       "apr_audio_svc"
++#define APR_DOMAIN_ADSP             4
++#define APR_DOMAIN_APPS             5
++#define APR_SVC_ADSP_CORE           3
++#define APR_MSG_TYPE_SEQ_CMD        2
++#define APR_HDR_FIELD(type, bytes)  ((uint16_t)(((type) & 3u) << 8 | (((bytes) / 4) & 0xFu) << 4))
++#define APR_BASIC_RSP_RESULT        0x000110E8u
++#define AVCS_GET_VERSIONS           0x00012905u
++#define AVCS_GET_VERSIONS_RSP       0x00012906u
++#define AVCS_CMD_ADSP_EVENT_GET_STATE     0x0001290Cu
++#define AVCS_CMDRSP_ADSP_EVENT_GET_STATE  0x0001290Du
++
++struct apr_hdr {
++	uint16_t field, size;
++	uint8_t  src_svc, src_domain;
++	uint16_t src_port;
++	uint8_t  dst_svc, dst_domain;
++	uint16_t dst_port;
++	uint32_t token, opcode;
++} __attribute__((packed));
++
++struct apr_answer {
++	uint32_t opcode, token, length, words[64];
++	bool     there;
++};
++
++static struct apr_answer apr_ans;
++static uint32_t apr_next_token = 1, apr_waited_token, apr_state = 0xFFFFFFFFu;
++static uint32_t apr_asks, apr_rx_pkts, apr_tx_pkts;
++static unsigned apr_last_ask;
++static bool apr_versions_done;
++
++static void
++apr_rx(const uint8_t *data, uint32_t len)
++{
++	struct apr_hdr h;
++	uint32_t hlen, plen, n;
++	uint32_t w[4] = { 0, 0, 0, 0 };
++
++	apr_rx_pkts++;
++	if (len < sizeof(h)) {
++		LOG("t=%u.%03u apr: short packet %u B", T, len);
++		return;
++	}
++	memcpy(&h, data, sizeof(h));
++	hlen = ((h.field >> 4) & 0xF) * 4;
++	if (hlen < sizeof(h) || hlen > len || h.size < hlen) {
++		LOG("t=%u.%03u apr: bad header field %x size %u in %u B", T, h.field, h.size, len);
++		return;
++	}
++	plen = MIN(h.size, len) - hlen;
++	memcpy(w, data + hlen, MIN(plen, (uint32_t)sizeof(w)));
++
++	if (h.token != 0 && h.token == apr_waited_token && !apr_ans.there) {
++		apr_ans.opcode = h.opcode;
++		apr_ans.token = h.token;
++		apr_ans.length = plen;
++		bzero(apr_ans.words, sizeof(apr_ans.words));
++		memcpy(apr_ans.words, data + hlen, MIN(plen, (uint32_t)sizeof(apr_ans.words)));
++		apr_ans.there = true;
++	}
++	if (apr_rx_pkts <= 40) {
++		LOG("t=%u.%03u apr rx: svc %u:%u -> %u:%u token %x opcode %08x %u B: %08x %08x %08x %08x", T,
++		    h.src_domain, h.src_port, h.dst_domain, h.dst_port, h.token, h.opcode, plen, w[0], w[1], w[2], w[3]);
++	}
++}
++
++static bool
++apr_call(uint8_t svc, uint16_t port, uint32_t opcode, const void *payload, uint32_t len, unsigned timeout_ms,
++    struct apr_answer *answer)
++{
++	uint8_t pkt[sizeof(struct apr_hdr) + 256];
++	struct apr_hdr *h = (struct apr_hdr *)pkt;
++
++	if (len > sizeof(pkt) - sizeof(*h) || !glink_chan_up(ACHAN)) {
++		return false;
++	}
++	bzero(pkt, sizeof(pkt));
++	h->field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD, sizeof(*h));
++	h->size = (uint16_t)(sizeof(*h) + len);
++	h->src_svc = svc;
++	h->src_domain = APR_DOMAIN_APPS;
++	h->src_port = port;
++	h->dst_svc = svc;
++	h->dst_domain = APR_DOMAIN_ADSP;
++	h->dst_port = port;
++	h->token = apr_next_token++;
++	if (apr_next_token == 0) {
++		apr_next_token = 1;
++	}
++	h->opcode = opcode;
++	if (len != 0) {
++		memcpy(pkt + sizeof(*h), payload, len);
++	}
++	apr_ans.there = false;
++	apr_waited_token = h->token;
++	if (!glink_send(ACHAN, pkt, sizeof(*h) + len)) {
++		apr_waited_token = 0;
++		return false;
++	}
++	apr_tx_pkts++;
++	for (unsigned t = ms(); !apr_ans.there && ms() - t < timeout_ms;) {
++		if (!glink_poll()) {
++			IOSleep(1);
++		}
++	}
++	apr_waited_token = 0;
++	if (!apr_ans.there) {
++		LOG("t=%u.%03u apr %08x: no reply", T, opcode);
++		return false;
++	}
++	if (answer != NULL) {
++		*answer = apr_ans;
++	}
++	return true;
++}
++
++static void
++apr_poll(void)
++{
++	struct apr_answer a;
++
++	if (!glink_chan_up(ACHAN) || apr_state == 1 || apr_asks >= 120) {
++		return;
++	}
++	if (apr_asks != 0 && ms() - apr_last_ask < 500) {
++		return;
++	}
++	apr_last_ask = ms();
++	apr_asks++;
++	if (!apr_call(APR_SVC_ADSP_CORE, 0, AVCS_CMD_ADSP_EVENT_GET_STATE, NULL, 0, 500, &a)) {
++		return;
++	}
++	if (a.opcode == AVCS_CMDRSP_ADSP_EVENT_GET_STATE && a.length >= 4) {
++		if (a.words[0] != apr_state) {
++			LOG("t=%u.%03u *** APR ADSP audio state = %u%s (after %u asks) ***", T, a.words[0],
++			    a.words[0] == 1 ? " (services UP)" : "", apr_asks);
++		}
++		apr_state = a.words[0];
++	} else if (a.opcode == APR_BASIC_RSP_RESULT && a.words[0] == AVCS_CMD_ADSP_EVENT_GET_STATE && a.words[1] != 0) {
++		if (apr_asks <= 4) {
++			LOG("t=%u.%03u apr GET_STATE: result %u", T, a.words[1]);
++		}
++	}
++	if (apr_state == 1 && !apr_versions_done) {
++		apr_versions_done = true;
++		if (apr_call(APR_SVC_ADSP_CORE, 0, AVCS_GET_VERSIONS, NULL, 0, 1000, &a)) {
++			LOG("t=%u.%03u apr versions: opcode %08x, %u B: %08x %08x %08x %08x", T, a.opcode, a.length,
++			    a.words[0], a.words[1], a.words[2], a.words[3]);
++		}
++	}
++}
++
+ /* ---------------------------------------------------------------- codec (WCD937x AUX + sia8159) */
+ 
+ #define LPASS_PA            0x0A600000ull       /* RX/TX/VA macros, SoundWire masters, LPI TLMM, CGCRs */
+@@ -1884,7 +2040,6 @@
+ {
+ 	uint32_t st;
+ 	unsigned last_status = 0;
+-	bool codec_tried = false;
+ 
+ 	if (!topaz_soc_map()) {
+ 		LOG("no SoC mappings (see TopazModem)");
+@@ -1922,25 +2077,11 @@
+ 		goto out;
+ 	}
+ 	glink_register(QCHAN, qrtr_rx);
+-	glink_register(GCHAN, gpr_rx);
++	glink_register(ACHAN, apr_rx);
+ 	for (;;) {
+ 		bool busy = glink_poll();
+ 		qrtr_poll();
+-		gpr_poll();
+-		stream_poll();
+-		if (spf_state == 1 && !codec_tried) {
+-			uint32_t tone = 0;
+-			codec_tried = true;
+-			(void)PE_parse_boot_argn("adsp_vol", &vol_db, sizeof(vol_db));
+-			if (codec_bringup()) {
+-				if (PE_parse_boot_argn("adsp_tone", &tone, sizeof(tone)) && tone != 0) {
+-					tone_test(MIN(tone, 10u));
+-				}
+-				if (stream_open()) {
+-					audio_dev_init();
+-				}
+-			}
+-		}
++		apr_poll();
+ 		if (*adsp_state & 1) {
+ 			LOG("t=%u.%03u *** ADSP FATAL (slave-kernel %08x) ***", T, *adsp_state);
+ 			crash_reason();
+@@ -1949,7 +2090,8 @@
+ 		if (ms() - last_status >= 60000) {
+ 			last_status = ms();
+ 			LOG("t=%u.%03u status: slave-kernel %08x, qrtr node %x hello %u, %u services, %u lookups, pd-mapper %u, "
+-			    "SPF %d", T, *adsp_state, q_node, q_hello_rx, q_services, q_lookups, q_pdreqs, (int)spf_state);
++			    "APR state %d (%u asks, rx %u tx %u)", T, *adsp_state, q_node, q_hello_rx, q_services, q_lookups,
++			    q_pdreqs, (int)apr_state, apr_asks, apr_rx_pkts, apr_tx_pkts);
+ 			glink_summary();
+ 		}
+ 		if (busy) {
+-- 
+2.34.1
