@@ -18,7 +18,7 @@ diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
 index 0000000..0000000 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
-@@ -555,7 +555,14 @@ advertise_intents(struct chan *c, uint32_t count, uint32_t size)
+@@ -555,7 +555,13 @@ advertise_intents(struct chan *c, uint32_t count, uint32_t size)
  static bool
  chan_up(const struct chan *c)
  {

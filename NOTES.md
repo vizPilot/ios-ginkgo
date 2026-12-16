@@ -456,3 +456,947 @@ What it took today (in order): 0058 HID services (Apple IOHIDFamily-1915 user cl
 - Root image was not rebuilt/verified here; 	ools/mkiosroot.sh requires sudo (WSL2 password not available) and would also need user-provided mount/tweak steps.
 - shim.c still has a topaz comment but MPIDR mapping code already matches ginkgo DTB (CPUs 0-3 @0x0-0x3, 4-7 @0x100-0x103); only gold cores are used by ADT/cmdline (cpus=4).
 - Ginkgo ABL boot format (v0 vs v2) is unverified on device; both images were packaged.
+
+## Boot session (2026-12-12, ginkgo device 1803370c)
+
+**Observations:**
+- User confirmed flashing userdata + boot on 2026-12-12 (accepts data loss).
+- Root image: D:\ginkgo\ios\ios16-root.simg (12,144,499,592 B sparse, magic 0xED26FF3A, 4096 B blocks, 4,194,304 blocks = 16 GiB raw, HFSX signature 'HX', block size 4096). Raw .img no longer present on disk; only the sparse.
+- astboot flash userdata via D:\fastboot\windows\fastboot.exe: 16/16 sparse chunks OKAY, Finished in 836.9 s. Android userdata destroyed (expected).
+- First astboot boot ginkgo-v0.img (uncompressed shim Image + DTB append, header v0) hung before sending (known ABL hang after big flash). After manual re-entry, Sending OKAY / Booting OKAY but the device stayed in fastboot (ABL did not jump).
+- ginkgo-v2.img (header v2 + dtb): Booting FAILED (Status read failed (Too many links)), device came back to fastboot.
+- Stock boot.img header addresses confirmed: kernel_addr 0x8000, ramdisk_addr 0x1000000, tags_addr 0x100, page 4096, header v0; stock kernel is Image.gz-dtb.
+- Built shim/out/ginkgo-v0gz.img (6.2 MB): gzip -9 of the packaged shim Image + appended stock ginkgo DTB (out/Image.gz-dtb), header v0 with stock addresses. astboot boot sent OKAY and the device left fastboot: **ABL jumped to the image and XNU started on the phone** (user: "apareci� el XNU", "va arrancando"). Console state/next log lines pending user report.
+- Conclusion (observed): ginkgo ABL requires the gzip/Image.gz-dtb v0 layout, not an uncompressed arm64 Image, for astboot boot.
+
+**Milestone (2026-12-12): Apple logo on ginkgo.** After astboot boot shim/out/ginkgo-v0gz.img (v0, gzip Image + stock DTB append), XNU started and the iOS boot logo appeared on the phone (user report; no photo yet). User asked to flash the shim into the oot partition so it survives restarts. Backups verified on disk: D:\ginkgo\boot.img (ANDROID v0, sha256 22b575cb36...) and D:\ginkgo\boot.img-bak (ANDROID v2); shim/out/ginkgo-v0gz.img sha256 3ac3477807.... Plan: with phone in fastboot, astboot flash boot shim/out/ginkgo-v0gz.img (reversible with D:\ginkgo\boot.img). Boot partition flash does not touch userdata.
+
+**Boot partition flashed (2026-12-12):** with the user's explicit confirmation, astboot flash boot shim/out/ginkgo-v0gz.img succeeded (Sending OKAY 0.168 s, Writing OKAY 0.028 s) and astboot reboot was issued to test the boot-from-partition path. Stock boot backup remains at D:\ginkgo\boot.img; revert is one astboot flash boot command.
+
+## Touch firmware embedded (2026-12-13, ginkgo)
+
+**Observation:** the Dec-4 ADT (`shim/out/ginkgo.adt`, 9700 B) had NO
+`touch-firmware` property (`grep -c` = 0) - that was the missing firmware.
+The NT36672A touch IC needs `novatek_ts_tianma_fw.bin` (118784 B, sha256
+`1e89f6a9f720f627876fcb04e5035f812e799905dff6d85c7633e7b2e5fa5d48`) downloaded
+by the kernel (patch 0962) from `/chosen` (`GINKGO_TSFW` in tools/mkadt.py).
+User supplied `D:\ginkgo\novatek_ts_tianma_fw.bin`; verified byte-identical
+(`cmp`) to `research/ginkgo/novatek_ts_tianma_fw.bin` extracted 2026-12-13
+from the stock vendor image (`tmp/vendor.raw`, 1.5 GB leftover in tmp/).
+Panel is Tianma (user report; DTBO `fragment@4/__overlay__/
+qcom,mdss_dsi_nt36672a_tianma_video`).
+
+**Built (2026-12-13, not flashed yet):**
+- ADT `shim/out/ginkgo-ts.adt` (128520 B) via
+  `GINKGO_TSFW=/mnt/d/ginkgo/novatek_ts_tianma_fw.bin python3 tools/mkadt.py`;
+  verified by parsing: `/chosen touch-firmware` len 118784, sha256 == source.
+- Payload `shim/out/payload-ginkgo-ts.bin` (17541472 B, sha256
+  `9c3e2898586698308b2ef04530ce6a05fe2006bc41cf8693e927f6a3e937530d`): same
+  kernel `xnu/out/kernel.development.sweet`, Dec-12 cmdline + `sweettouch=2`
+  (enables `bsd/dev/ginkgo_touch.c`; thread waits ~20 s default
+  `sweettouchdelay` before probing SE2 SPI @0x4a88000, reset GPIO87).
+- Boot image `shim/out/ginkgo-v0gz-ts.img` (6524928 B, sha256
+  `c71bdd3143d543177a835f7ec959331dd1af2337f7ddde26bd911e62249e58c2`):
+  reuses the exact Dec-4 pure shim (167936 B; decompressed comparison vs the
+  Dec-12 `ginkgo-v0gz.img` shows only size-field bytes 16-18 differ), new
+  payload appended, gzip -9 + stock DTB append, header v0 with Dec-12
+  addresses (kernel 0x8000, ramdisk 0x1000000, tags 0x100, page 4096), same
+  64 B ramdisk.bin. Helper scripts in `tmp/build_ts.py`, `tmp/check_boot.py`.
+
+**Brightness (observation, not yet changed):** the kernel already contains
+the DCS 0x51 path (`IOMFBBrightnessLevel`, `SWEET FB: DSI0 ctrl` strings
+present), but the `AppleARMBacklight` service is opt-in `sweetbl=1`
+(patch 0110, off by default: CoreBrightness digital dimming cost the UI on
+topaz). Without it the panel stays near the ABL init level (~15%), which
+matches the "low brightness" report. Candidate next iteration if the slider
+still does nothing once touch works: rebuild payload with `sweetbl=1` added.
+
+**Next step (awaiting user):** phone into fastboot (Power+VolDown), then
+either temp-boot `shim/out/ginkgo-v0gz-ts.img` or flash it to `boot`
+(revert: `D:\ginkgo\boot.img`). `userdata` (iOS root) is not touched by
+this change. Confirm touch on the home screen; touch logs print as
+`SWEET NVT:` but `sweetfb_noconsole=1` hides them on screen (persistent log
+ring on userdata per patch 0047 if needed).
+
+**Temp-boot sent (2026-12-13):** user chose `fastboot boot` (no flash).
+`fastboot devices` showed the phone in fastboot; `fastboot boot
+shim/out/ginkgo-v0gz-ts.img` -> Sending OKAY 0.186 s, Booting OKAY 0.186 s
+(ABL jumped). Awaiting user report: home screen + touch test (tap/swipe).
+Brightness expected still low this boot (`sweetbl` not enabled yet).
+
+**🎉 TOUCH WORKS (2026-12-13, user report):** temp-booted
+`ginkgo-v0gz-ts.img` reached the home screen and touch responds. Chain:
+`/chosen touch-firmware` (Novatek Tianma fw) -> patch 0962 `ginkgo_touch.c`
+(SE2 SPI) enabled by `sweettouch=2` -> `sweet_hid_touch` -> backboardd.
+Temp boot only: `boot` partition still holds the Dec-12 touchless image, so
+a reboot loses touch until the ts image is flashed.
+
+**Brightness prep (2026-12-13, built, not booted):** patch 0105 comment says
+without the `AppleARMBacklight` service "the brightness slider is dead";
+patch 0110 gates that service behind `sweetbl=1` (default off). Built
+`shim/out/ginkgo-v0gz-tsbl.img` (6524928 B, sha256
+`9443ecb68b8b06e44b2efd072b57223410f266b2cd020568f889641bcae29768`) = ts
+payload + `sweetbl=1` (payload sha256
+`0c3f65c6d179c861571d89e45d3b48da6ce215ec6391ef056bebf0f8b78d393f`),
+same construction/verification as ts. Kernel maps DCS 0x51 at DSI
+0x5e94000 (matches ginkgo `mdss_dsi_ctrl0`), nits 0..500 -> DBV 1..0x7ff.
+Risk noted from patch 0110: with the service, CoreBrightness digital
+dimming can cost UI fps (topaz saw <1 fps) - hence temp-boot test first.
+Pending user slider test on the current ts boot, then either temp-boot
+tsbl or flash ts to `boot` permanently (confirmation each flash).
+
+**Brightness slider dead on ts boot (2026-12-13, user report):** dragging
+the Control Center brightness slider to max does not change panel
+brightness - matches patch 0105 (no `AppleARMBacklight` service without
+`sweetbl=1`). User approved temp-booting `ginkgo-v0gz-tsbl.img` next.
+`fastboot devices` empty at last check: awaiting user holding
+Power+VolDown to re-enter fastboot before sending tsbl.
+
+**Temp-boot tsbl sent (2026-12-13):** phone confirmed in fastboot;
+`fastboot boot shim/out/ginkgo-v0gz-tsbl.img` -> Sending OKAY 0.181 s,
+Booting OKAY 0.192 s. Awaiting user test at home screen: touch sanity,
+brightness slider range (expect initial ~200 nits default from the
+backlight service vs the dim ABL level before), and UI responsiveness
+(patch 0110 warns CoreBrightness digital dimming can drop fps).
+
+**tsbl rejected on hardware (2026-12-13, user report):** brightness
+unstable, graphics/UI slow, and touch laggy ("el touch se demora") under
+`sweetbl=1` - same failure patch 0110 predicted (CoreBrightness runs
+digital dimming over every frame; CPU renderer cannot keep up, input
+latency follows). The `sweetbl=1` path is abandoned for ginkgo.
+
+**Plan:** flash the proven `ts` image (`ginkgo-v0gz-ts.img`: touch works,
+UI fast, brightness fixed low) to `boot` permanently so touch survives
+reboots, then fix brightness in the kernel without the backlight service:
+new patch parses boot-arg `sweetbllevel=DBV`, writes DCS 0x51 once at
+`AppleCLCD::start` and keeps it as `fBlLevel` (restored on display-on);
+absent arg = behaviour unchanged. Test values by temp boot only, flash
+permanent image only after proven. No existing patch has such a boot-arg
+(grep: only 0110 mentions `sweetbl`); `setPanelLevel` callers today are
+0104 setProperties/display on-off, 0107, 0143 panel-sleep (`setPanelLevel(0)`).
+
+**Boot partition now = ts image (2026-12-13):** with explicit user
+confirmation, phone verified in fastboot, then
+`fastboot flash boot shim/out/ginkgo-v0gz-ts.img` -> Sending OKAY 0.188 s,
+Writing OKAY 0.027 s, followed by `fastboot reboot` OKAY. Touch + fast UI
+should now survive reboots (boot partition no longer the Dec-12 touchless
+image). `userdata` untouched. Revert remains `D:\ginkgo\boot.img`.
+Awaiting user confirmation after this first permanent boot: home screen,
+touch responsive (no lag), brightness still low (expected).
+Next work: kernel patch for fixed panel level via boot-arg, temp-boot
+tested before any further flash.
+
+**GPU firmware assembled (2026-12-13):** user supplied
+`D:\ginkgo\a610_zap-ios\` (a610_zap.mdt 6860 B sha256 3500bdb5...,
+a610_zap.b02 2096 B sha256 84c65799...) and `D:\ginkgo\ginkgodisp\a630_sqe.fw`
+(32304 B sha256 a0e1b583...). All three verified byte-identical to the stock
+vendor copies in `tmp/vendor.raw` /firmware. Staged in `tmp/gpufw/` (the
+filenames `tools/mkadt.py` expects for `GINKGO_GPUFW`); patch 0969's driver
+requires all three /chosen props (`gpu-zap-mdt`, `gpu-zap-seg` = b02,
+`gpu-sqe`) or GPU init fails. Rebuilt ADT `shim/out/ginkgo-ts-gpu.adt`
+(169888 B) with both `GINKGO_TSFW` and `GINKGO_GPUFW`; verified by parsing:
+touch-firmware 118784 + gpu-zap-mdt 6860 + gpu-zap-seg 2096 + gpu-sqe 32304,
+all byte-equal to sources. No kernel rebuild needed for the fw (ADT/payload
+only); the Dec-4 kernel already contains patch 0969.
+
+**Kernel CI for 0971 (2026-12-13):** patch committed as `a6340db`
+(0971-ginkgo-panel-boot-level.patch only; NOTES.md/tmp not committed),
+pushed to `vizPilot/ios-ginkgo` ginkgo, workflow dispatched:
+run **49126530823** (macos-15, DEVELOPMENT/SWEET). Previous run took
+19m53s. Next when green: download `xnu-kernel` artifact, build payload
+with `ginkgo-ts-gpu.adt` + cmdline `... sweettouch=2 sweetbllevel=2047`
+(no `sweetbl`), temp-boot test (brightness fixed bright? GPU comes up?
+UI fluidez), flash only if proven. Permanent boot image right now remains
+`ginkgo-v0gz-ts.img` (touch, fast UI, no GPU fw, low fixed brightness).
+
+**Permanent boot CONFIRMED (2026-12-13, user report):** the flashed
+`ginkgo-v0gz-ts.img` in the `boot` partition reached the home screen with
+fast/responsive touch. Touch milestone closed permanently; `boot` no
+longer needs the temp-boot dance for touch. Remaining: fixed brightness
+(0971 kernel in CI run 49126530823) and GPU firmware (ADT ready).
+
+**0971 was SKIPPED by CI (2026-12-13, observed):** run 49126530823 shows
+"Skipping patch ...0971... error: patch failed:
+iokit/Kernel/arm/SweetFramebuffer.cpp:297" and the build continued
+(warning only). Downloaded `xnu/out-0971/kernel.development.sweet` is
+18034528 B (same size as Dec-4 kernel) and contains no `sweetbllevel`
+string - the panel-boot-level code is NOT in it. Local diagnosis
+(unfinished): the hunk context is byte-identical to the real file
+(buildtree `xnu/iokit/Kernel/arm/SweetFramebuffer.cpp` lines 364-369,
+sha256 956fda03...), yet `git apply` and GNU patch both fail on the full
+1647-line file while succeeding on a head-369 prefix and on a synthetic
+file; likely the duplicate trailing context line
+(`setProperty("IOMFBBrightnessLevel"...` also at line 1102) mis-anchors
+the search. Fix candidate: extend trailing context to a unique line
+(e.g. `AppleARMBacklight *bl = blOn ? ...` at line 377), retest with
+git apply on the real file, commit, redispatch. Do NOT flash any image
+expecting `sweetbllevel` until a kernel containing that string is built.
+
+**GPU test as-is approved by user (2026-12-13):** built
+`shim/out/ginkgo-v0gz-final.img` (sha256
+`332eebf2b5d79c67f2bb432026d85cf3631603d0491f353a44c044d37d0dd76d`) with
+the Dec-4 kernel (already contains patch 0969 GPU driver), ADT
+`ginkgo-ts-gpu.adt` (touch + GPU fw), cmdline `... sweettouch=2
+sweetbllevel=2047` (sweetbllevel inert on this kernel - brightness stays
+low this test, expected). Payload sha256
+`f17c32abf33e5799d85c75c4667d1e1cc5c49817bb41cc3018b8882eaec4e136`.
+Awaiting user fastboot entry for a TEMPORARY boot test of GPU+touch
+(permanent `boot` partition still holds the proven ts image).
+
+**Temp-boot GPU test sent (2026-12-13):** phone confirmed in fastboot;
+`fastboot boot shim/out/ginkgo-v0gz-final.img` -> Sending OKAY 0.151 s,
+Booting OKAY 0.191 s (ABL jumped). This image = Dec-4 kernel (patch 0969
+GPU driver present) + `ginkgo-ts-gpu.adt` (touch fw + Adreno zap/SQE fw)
++ `sweettouch=2 sweetbllevel=2047` (inert here). Awaiting user report at
+home screen: touch sanity, graphics smoothness vs the CPU-rendered ts
+permanent image, any GPU crash/black screen. Brightness expected still
+low (0971 not in this kernel). Permanent `boot` partition untouched.
+
+**GPU temp-boot test result (2026-12-13, user report):** home screen
+reached; touch responds well; brightness still low (expected - 0971 not
+in this kernel); graphics a bit faster than the ts permanent image but
+still somewhat slow. No crash/black-screen reported. Interpretation
+(guess): Adreno zap/SQE loaded and some acceleration is active, but UI
+remains CPU/render bottlenecked elsewhere. Next: fix 0971 context
+(extend trailing context to a unique line), rebuild kernel via CI,
+temp-test brightness+GPU together, flash only after proven.
+
+**0971 context fixed + CI redispatched (2026-12-13):** regenerated 0971
+with extended context taken from the real buildtree file
+(`SweetFramebuffer.cpp` lines 362-377; trailing context ends at the unique
+`AppleARMBacklight *bl = blOn ? ...` line, avoiding the duplicated
+`setProperty("IOMFBBrightnessLevel"...)` anchor at line 1102). Header
+@@ -362,16 +362,29 @@. Verified locally on a copy of the real file in native
+WSL FS: `git apply --check` OK and GNU `patch --dry-run` OK (the previous
+6-line-context version failed both on the full file while passing on a
+head-369 prefix). Committed only the patch (`5ef591e`), pushed to
+vizPilot/ios-ginkgo ginkgo, dispatched run **49128223847**. When green,
+verify the kernel binary contains `sweetbllevel` BEFORE building the
+test image (the 49126530823 lesson), then build with ts-gpu ADT +
+`sweetbllevel=2047`, temp-boot test brightness/GPU/touch/speed, flash
+permanent only after proven.
+
+**Modem/WiFi enablement (2026-12-13, investigated):** user pointed at
+`D:\ginkgo\modem` (modem.mdt + modem.b00-b29 segments, 205 modem_pr/mcfg
+files; 69133951 B total). The kernel does NOT need these embedded:
+patch 0964 (`TopazModem.cpp`) reads firmware read-only from the phone's
+stock `modem` GPT partition via `sweet_ufs_read_part` (ginkgo eMMC driver
+patch 0960 implements it, sweet_ufs.c line 890), gated by boot-arg
+`modem=1`; WiFi (WCN3990 on the modem DSP) gated separately by `wifi=1`,
+and `topaz_modem_init` also brings up en0/Apple80211 for wifid (ADT wlan
+node already present). The ginkgo `fw_files` table (offsets/sizes/CRC into
+a FAT16 volume inside NON-HLOS.bin, HyperOS 2.0.208 layout per source
+comment) matches every user file size exactly; zlib CRC32 matches only
+9/28 segments, but the loader treats CRC mismatch as non-fatal
+("TrustZone checks the signature anyway: say so and go on") - the TZ PAS
+auth over the partition contents is the real gate, so success depends on
+the phone's current modem partition matching that layout. If it does not,
+the fallback (separate explicit decision) would be reconstructing a modem
+partition image from the user's files at the table offsets and flashing
+`modem` - not done, do not do without confirmation.
+
+**Built (2026-12-13):** `shim/out/ginkgo-v0gz-modem.img` = Dec-4 kernel +
+`ginkgo-ts-gpu.adt` (touch+GPU fw) + cmdline `... sweettouch=2
+sweetbllevel=2047 modem=1 wifi=1` (sweetbllevel+0971 fix still pending
+CI run 49128223847). Awaiting user fastboot entry for temp-boot test;
+expect longer boot (modem thread reads ~60 MB via slow eMMC PIO).
+Watch for: WiFi in Settings, any modem-related hang/crash.
+
+**Temp-boot modem test sent (2026-12-13):** phone confirmed in fastboot;
+`fastboot boot shim/out/ginkgo-v0gz-modem.img` -> Sending OKAY 0.156 s,
+Booting OKAY 0.191 s. Cmdline adds `modem=1 wifi=1` (firmware read from
+the phone's `modem` partition). Awaiting user report: boot duration,
+home screen reached, Settings > Wi-Fi scan/join, touch/graphics sanity,
+any modem hang. Brightness still low expected. CI run 49128223847
+(0971 brightness fix) still pending in background.
+
+**WiFi off on modem temp-boot (2026-12-13, user report):** with
+`modem=1 wifi=1`, Settings Wi-Fi stays off and cannot be turned on.
+Hypotheses (unverified): (1) modem thread still loading ~60 MB of
+segments via eMMC when checked - WiFi comes up only after the modem DSP
+signals READY; (2) PAS/TZ auth failed because the phone's `modem`
+partition layout differs from the patch table (HyperOS 2.0.208 NON-HLOS
+FAT16 offsets); (3) modem came up but WCN3990/WiFi init or wifid/en0
+registration failed. Next: user waits longer on the same boot and
+rechecks; offline code inspection of TopazModem sequencing + LOG tags.
+Permanent `boot` (ts image) untouched by this temp boot.
+
+**Modem sequencing (from buildtree TopazModem.cpp, 2026-12-13):**
+`topaz_modem_thread`: map SoC -> if wifi=1 and no SMMU identity stream
+for WLAN SID 0x80, log "wifi: no SMMU stream for WLAN, the radio stays
+off" and disable WiFi -> `modem_boot()`: if SMP2P item 435 already
+exists, log "modem is not cold, not touching it" and return false
+(thread ends; WiFi never starts) -> read modem.mdt from `modem`
+partition, check ELF layout inside carveout 0x4B000000+0x7E00000 ->
+SCM init_image (+mem_setup) -> copy segments modem.bNN (phdr index) via
+fw_read -> SCM auth_and_reset -> `modem_watch`: SMP2P slave-kernel
+READY/FATAL, IPA power query; WLFW state machine runs in watch
+(cap -> BDF download -> cal_report -> wlan_cfg -> wlan_mode mission ->
+"WLAN ON" -> ce_start HTC/WMI/scan). All logs prefix `TopazModem: `.
+`topaz_sta_init` (en0/Apple80211 for wifid) runs at modem=1 init.
+
+**Console-visible variant built (2026-12-13):**
+`shim/out/ginkgo-v0gz-modemcons.img` = modem image without
+`sweetfb_noconsole=1`, so TopazModem LOG lines stay readable on screen.
+Plan: user first waits longer on current modem temp-boot and rechecks
+WiFi toggle (modem thread may still have been loading segments); if
+still off, temp-boot the console variant and photograph/film the
+`TopazModem:` lines to identify the exact failure point.
+
+**Kernel 0971fix verified (2026-12-13):** CI run 49128223847 success in
+5m50s; log shows "Applying patch: ...0971-ginkgo-panel-boot-level.patch"
+with NO skipping warning. Artifact downloaded to `xnu/out-0971fix/`
+(kernel.development.sweet sha256
+`43fdbdfed69c0e82e8d5220342f1cdb6eee143940f5fe93aaad9fae5a2f658de`);
+`strings` contains `sweetbllevel` (count 1) - patch is in this kernel.
+
+**Combined test image built (2026-12-13, not yet booted):**
+`shim/out/ginkgo-v0gz-combined.img` (sha256
+`72f49c0d0997af905b8a91091b1c5741a7dcafe408bd87020bc8be444900e600`) =
+0971fix kernel + `ginkgo-ts-gpu.adt` (touch+GPU fw) + cmdline
+`... sweettouch=2 sweetbllevel=2047 modem=1 wifi=1` WITHOUT
+`sweetfb_noconsole=1` (console visible for TopazModem logs). One temp
+boot tests: fixed panel brightness 2047, WiFi/modem sequencing logs,
+touch, GPU fluidez. Sequence: user first rechecks WiFi on the current
+modem temp-boot after ~15 min total (previous instruction), reports,
+then fastboot entry for the combined temp boot. Flash permanent only
+after a proven combined boot.
+
+**Combined temp-boot sent (2026-12-13):** user entered fastboot after the
+phone got slow on the modem temp-boot image (user report; hypothesis:
+modem thread segment loading/watch competing for the slow eMMC/CPU -
+unverified). Verified device in fastboot, then
+`fastboot boot shim/out/ginkgo-v0gz-combined.img` -> Sending OKAY
+0.152 s, Booting OKAY 0.193 s. Image = 0971fix kernel (verified
+`sweetbllevel` present, LSE clean) + ts-gpu ADT + `sweettouch=2
+sweetbllevel=2047 modem=1 wifi=1`, console visible (no
+sweetfb_noconsole). Awaiting user report + screen photos of
+`TopazModem:` lines: brightness fixed at DBV 2047?, touch, WiFi toggle
+after modem load wait, graphics fluidez, overall slowness.
+
+**Combined temp-boot result (2026-12-13, user report):** brightness looks
+good at fixed DBV 2047 - patch 0971 verified on hardware. Touch works
+well. WiFi still does not turn on. (Graphics fluidez / slowness on this
+combined boot not yet reported.) Console was visible in this boot, so
+`TopazModem:` lines should be photographable on screen; requested a
+photo before any reboot. Permanent `boot` still ts image; combined
+image is temp-only so far. Candidate permanent flash if modem stays
+unresolved: same 0971fix kernel + ts-gpu ADT + cmdline without
+modem/wifi (brightness+GPU+touch locked, modem thread not auto-started).
+
+**Combined boot graphics (2026-12-13, user report):** graphics feel the
+same as the previous GPU temp test (somewhat faster than CPU rendering,
+still slowish); no regression from the 0971 kernel. Photo of the
+on-screen `TopazModem:` console lines still pending - requested again;
+fallback if not obtainable: pull the persistent kernel log ring from
+userdata via a temp-booted Android recovery (patch 0047) and parse with
+tools/sweet-log.py, adapted to the eMMC by-name userdata device.
+
+**No TopazModem lines visible (2026-12-13, user report):** on the combined
+boot home screen, no `TopazModem:` lines appear. Either they scrolled off
+(they print mid-boot; init is called from SweetFramebuffer.cpp:315) or the
+modem thread died before its first LOG (topaz_soc_map failure is silent in
+the thread). Definitive source: the persistent log ring (patch 0047) in
+userdata. Ginkgo geometry from sweet_ufs.c: UFS_BLOCK=512,
+SWEET_LOG_SIZE=4 MiB, area = last 8193x512 B of the partition (header block
+"SWEETLOG" + ring); tools/sweet-log.py takes HDR=512.
+
+**adb installed (2026-12-13):** no adb.exe existed on this Windows box;
+downloaded official platform-tools 37.0.3 to
+`D:\fastboot\windows\platform-tools\adb.exe` and verified `adb version`.
+
+**Plan:** user puts phone in fastboot -> temp-boot `D:\ginkgo\recovery.img`
+(header v0, 64 MiB, temp-boot only, never flashed) -> in recovery (no wipe!)
+`adb exec-out dd if=/dev/block/by-name/userdata bs=512 skip=<blocks-8193>
+count=8193` -> decode with sweet-log.py (HDR 512) -> grep TopazModem.
+Then `adb reboot bootloader` + `fastboot reboot` back to permanent ts.
+
+**Modem log diagnosis (2026-12-14):** pulled the persistent log via temp
+OrangeFox recovery + adb (platform-tools installed on this box;
+`dd` of last 8193x512 B of userdata mmcblk0p87, decoded with sweet-log.py
+HDR=512; boot total only 302766 B so nothing wrapped). Combined-boot log
+lines: `TopazModem: SMEM version 12`, WLAN SMMU identity sid 0x80 OK,
+`SMEM apps<->modem partition ...`, `PAS id 4 supported: ret=0 res=0`,
+then `modem.mdt: crc32 9526ea41, expected 1b3a131f: modem is not the
+image this was made for` and `modem.mdt: bad ELF header` -> modem_boot
+fails, thread ends, WiFi never starts. Root cause: phone `modem`
+partition (256 MiB) layout differs from the patch fw_files table
+(HyperOS 2.0.208 NON-HLOS). Phone partition dumped to
+`tmp/phone-modem.bin` (backup!) and parsed: FAT16, /IMAGE dir, all files
+contiguous single extents, V12.5.1.0 layout (modem.mdt at 0x533c600 vs
+table 0x5324600, b00 at 0x1a14600 vs 0x1a00600, b21 at 0x3624600 vs
+0x3610600), sizes mostly equal but several phdr filesz differ from table
+sizes. Serving tables fw_ext/fw_all are likewise static HyperOS offsets.
+Phone was rebooted from recovery back to fastboot -> permanent ts iOS.
+
+**Fix plan (proposed):** regenerate fw_files + fw_ext + fw_all tables
+from the phone dump (recursive FAT walk of /IMAGE + /VERINFO; segment
+sizes from phone mdt phdrs; CRCs zlib over partition bytes - kernel crc
+matches zlib) into a new kernel patch 0972 diffed against the buildtree
+TopazModem.cpp, CI build, temp-boot test with modem=1 wifi=1. No modem
+partition flashing needed. Fallback if that fails: park modem, flash
+permanent brightness+GPU image (no modem args).
+
+**0972 modem tables regenerated + CI dispatched (2026-12-14):** recursive
+FAT walk of the phone modem dump (/IMAGE + /VERINFO, LFN-aware): 498 files,
+0 fragmented (single extents), fw_all path set identical to the original
+table (496 unique paths; the haventkn.mbn/rtic.mbn duplicates exist in the
+original too, same sizes/order - reproduced faithfully). fw_files rebuilt
+from the phone mdt phdrs (sizes = p_filesz, offsets from FAT, CRC zlib over
+partition bytes; modem.mdt now at 0x533c600). Patch generated as diff
+against the buildtree TopazModem.cpp (78 KiB, 1649 lines), validated with
+git apply and GNU patch on a copy of the real file. Committed only the
+patch (`e0f61fb`), pushed, CI run **49285818140** dispatched (watch in
+background). When green: verify log shows Applying patch 0972 (no skip),
+download kernel to xnu/out-0972, build image (new kernel + ts-gpu ADT +
+sweettouch=2 sweetbllevel=2047 modem=1 wifi=1, console hidden), temp-boot
+test WiFi/modem with log pull via recovery if still failing.
+
+**CI 49285818140 failed without running (2026-12-14):** job annotation
+"The job was not acquired by Runner of type hosted even after multiple
+attempts" (macOS runner capacity) - no build steps ran, no patch/compile
+error. Redispatched as run **49288650614** (watch in background). Same
+commit e0f61fb (0972). If the runner is acquired and the build then fails
+on TopazModem compile errors, diagnose from that log instead.
+
+**Kernel 0972 verified + test image built (2026-12-14):** CI run
+49288650614 success (7m2s; first attempt 49285818140 died with runner
+not acquired, no build ran). Log shows Applying patch 0972 with no skip.
+Kernel `xnu/out-0972/kernel.development.sweet` sha256
+`44f25041458bf179ba14c1227631d5e90e567f90b715fe60ad773d9260f9f74d`:
+contains `sweetbllevel`, contains new modem.mdt offset 0x533c600 (LE)
+in fw_files table, LSE check clean (llvm-objdump-18, 0 hits).
+Test image `shim/out/ginkgo-v0gz-modem2.img` (sha256
+`73e710750335dc422e0682e0d3a75a85f6d0e476e5bc537f0ec10cd01c42420c`) =
+0972 kernel + ts-gpu ADT + cmdline `... sweetfb_noconsole=1
+sweettouch=2 sweetbllevel=2047 modem=1 wifi=1`. NOT booted yet (user
+out). Next when user returns: fastboot entry -> temp-boot modem2 ->
+wait ~15 min for modem load -> check WiFi toggle/brightness/touch ->
+if WiFi still off, recovery log pull (routine established) to find the
+new failure point (init_image/auth/READY/wlfw). Flash permanent only
+after a proven boot.
+
+**Modem2 temp-boot sent (2026-12-14):** user returned and phone was
+already in fastboot; `fastboot boot shim/out/ginkgo-v0gz-modem2.img`
+(0972 kernel with phone modem tables + ts-gpu ADT + modem=1 wifi=1
+sweetbllevel=2047 sweettouch=2, console hidden) -> Sending OKAY 0.179 s,
+Booting OKAY 0.193 s. Awaiting user report after ~15 min total:
+WiFi toggle/scan/join?, brightness fixed bright?, touch ok?, slowness?
+If WiFi still off: recovery log pull (routine: temp OrangeFox, adb dd
+last 8193x512 B of userdata, sweet-log.py HDR=512, grep TopazModem) to
+find the new failure point (init_image/auth/READY/wlfw/WLAN ON?).
+
+**WiFi ON + scan works, join fails (2026-12-14, user report on modem2
+temp boot):** with 0972 tables the modem DSP boots (no more bad ELF),
+WLAN turns on automatically, Wi-Fi settings lists networks - but joining
+a network errors. Failure is downstream of scan: association/WPA/BDF-cal
+or regdomain (patches 0965-0968 cover join logging/regdomain). Next:
+user quick tests (exact iOS error text; join an open/no-password network
+if available; forget + retry; note 2.4 vs 5 GHz), then pull the
+persistent log via recovery (routine) and grep TopazModem wlfw + sta join
+lines. Brightness/touch on modem2 boot not yet re-reported.
+
+**Join failure follow-up (2026-12-14):** user confirms the Wi-Fi password
+entered was correct - not a typo. Proceeding to persistent-log pull via
+temp OrangeFox recovery (established routine) to inspect TopazModem wlfw
+steps (BDF/cal/WLAN ON) and topaz_sta join/assoc lines around the failed
+join. Phone still on modem2 temp boot; user to re-enter fastboot.
+
+**Join failure pinpointed (2026-12-14, from modem2-log.txt):** modem boot
+clean with 0972 tables (init_image/mem_setup/auth ret=0, READY, WLFW up,
+chip 120 family 4007 fw 30218290, BDF bdwlan.bin 26328 B sent cal_report
+ok, WLAN ON, WMI READY, passive scans 1-17 all ok, en0 up). Join to
+JUANSAVEDRA172 (82:60:36:xx, 2412 MHz ch1, WPA2): ATTEMPT 1 regdomain 0 ->
+VDEV_START_RESP status -1 -> join failed (5) state 1; ATTEMPT 2 regdomain
+0x6c sent ok -> same VDEV_START_RESP -1 -> failed (5). WPA/password never
+reached. Distinguish regdomain/channel vs vdev-start params: next test
+join any 5 GHz (or other-channel) SSID on modem2 boot; offline: read the
+join attempt/variant/regdomain logic in TopazModem.cpp. Phone rebooted
+from recovery back to permanent ts iOS after the log pull.
+
+**0973 regdomain cycling (2026-12-14):** join logic inspection: attempts
+alternate no-regdomain (o=0) and regdomain-only (o=2) via order {2,0,2,0}
+indexed by g_join_variant (incremented per join); g_rd_cand had only
+{0x6c} and g_rd_used always cand[0]. Patch 0973 (generated as diff against
+the post-0972 TopazModem.cpp, git-apply validated) expands candidates to
+{0x6c,0x60,0x37,0x10,0x64,0x69} and selects cand[((variant-1)/2)%6] when
+not forced by wifi_rd - so repeated join taps cycle world/WOR0/ETSI/FCC/
+WOR4/WOR9 in one boot. Committed `728d31c`, pushed, CI run **49308077818**
+dispatched (watch in background). When green: verify Applying patch 0973
+in log, download kernel, build test image (0973 kernel + ts-gpu ADT +
+modem=1 wifi=1 sweetbllevel=2047 sweettouch=2), temp-boot and tap join
+repeatedly (each tap = next attempt); pull log after to see which
+(if any) regdomain gets VDEV_START_RESP status 0.
+
+**Boot partition now = modem2 image (2026-12-14):** user chose to flash
+instead of temp-booting. Verified phone in fastboot, then
+`fastboot flash boot shim/out/ginkgo-v0gz-modem2.img` (0972 kernel,
+sha256 73e71075...) -> Sending OKAY 0.154 s, Writing OKAY 0.028 s,
+then `fastboot reboot` OKAY. Permanent boot now: fixed brightness
+(DBV 2047), touch fw, GPU fw, phone modem tables with modem=1 wifi=1
+(WiFi scans; join still failing VDEV_START -1 until 0973 regdomain
+cycling, CI 49308077818 in background). Reverts: reflash
+`shim/out/ginkgo-v0gz-ts.img` (touch only) or stock `D:\ginkgo\boot.img`.
+`userdata` untouched. Awaiting user verification after this first
+permanent modem2 boot: brightness, touch, WiFi auto-on + scan list.
+
+**CI 49308077818 failed without running (2026-12-14):** again "job was
+not acquired by Runner of type hosted even after multiple attempts"
+(macOS capacity) - no build ran, 0973 not yet compiled. Redispatched as
+run **49311291032** (watch in background). Same commit 728d31c. Phone is
+meanwhile on the flashed permanent modem2 image awaiting user
+verification (brightness/touch/WiFi scan).
+
+**Permanent modem2 boot VERIFIED (2026-12-14, user report):** flashed
+0972 image boots from `boot` partition to home screen; brightness looks
+good (a bit lower than perceived in the combined temp boot - same DBV
+2047 setting; if wanted later, the kernel clamps sweetbllevel to 0x7ff
+and a higher panel DBV would need a clamp patch), touch works and
+responds well, WiFi turns on automatically and lists networks as in the
+temp test. Remaining known defect: Wi-Fi join fails VDEV_START -1
+(regdomain cycling patch 0973 in CI run 49311291032, watch running).
+Graphics feel = GPU-test level (somewhat faster than CPU, still slowish).
+
+**Audio inventory (2026-12-14, user request queued after WiFi):** kernel
+already contains TopazAudio (patches 0144 ADSP PAS via the modem-partition
+firmware reader - image/adsp.* serving now correct with 0972 tables,
+0145 codec bring-up: RPM L14, PRM/TX clocks, SoundWire, WCD937x - same
+codec family as ginkgo DTB bolero-cdc wcd937x, sia8159 amp in topaz tree;
+0146 stream /dev/topaz-audio; 0935 /dev/redwood-audio alias for HackiOS
+RedwoodAudio.driver HAL). Boot args: adsp=1, adsp_vol, adsp_tone=N
+(kernel test tone on speaker, no userland needed). Gaps for ginkgo:
+(a) HAL: sweet-root-tweaks.py only disables VirtualAudio; RedwoodAudio.
+driver presence in the flashed ios16-root.simg unverified - check HAL
+dir in root image; (b) topaz constants in TopazAudio (SWR macro bases,
+amp type/GPIOs, RPM rails) may need ginkgo retarget (DTB: tx-macro
+0x0a460000, rx-macro 0x0a440000, wsa-macro 0x0a480000, wcd937x reset
+pinctrl, DMIC pins); user has D:\ginkgo\audio (ACDB cal files, adsp.mbn)
+and empty max98927 dir. Plan after WiFi join: (1) temp boot adsp=1
+adsp_tone=10, listen for tone + TopazAudio log lines; (2) fix constants
+as logs dictate; (3) add RedwoodAudio HAL to root (rebuild/reflash root
+only with explicit confirmation); (4) mic capture path investigation.
+
+**CI 49311291032 failed without running (2026-12-14):** same runner
+acquisition failure (15m, "job was not acquired by Runner of type
+hosted"). Redispatched as run **49314513607** (watch in background).
+0973 commit 728d31c unchanged. Phone remains on permanent modem2 image
+(verified: brightness ok slightly low, touch ok, WiFi on + scans).
+
+**CI 49314513607 failed without running (2026-12-14):** third consecutive
+runner-acquisition failure for the 0973 commit (49308077818,
+49311291032, 49314513607 - all ~15m "job was not acquired by Runner of
+type hosted"). Redispatched as run **49317824078** (watch in
+background). No code change between attempts; earlier runs today did get
+runners (49128223847, 49288650614 successes), so retry is the procedure.
+Phone unaffected (permanent modem2 image).
+
+**CI 49317824078 failed without running (2026-12-14):** fourth consecutive
+runner-acquisition failure for 0973 (49308077818, 49311291032,
+49314513607, 49317824078 - all ~15m "job was not acquired by Runner of
+type hosted"). Redispatched as run **49321183838** (watch in
+background). No code changes between attempts; successes earlier today
+(49128223847, 49288650614) prove the pipeline works when a runner is
+acquired. Phone remains on permanent modem2 image, unaffected.
+
+**CI 49321183838 failed without running (2026-12-14):** fifth consecutive
+runner-acquisition failure for 0973 (49308077818, 49311291032,
+49314513607, 49317824078, 49321183838 - all ~15m "job was not acquired by
+Runner of type hosted"). Redispatched as run **49324667952** (watch in
+background). Same commit 728d31c. Phone remains on permanent modem2 image.
+If capacity drought persists, consider retrying less frequently; do not
+change runner label without evidence macos-14 works for this workflow
+(Dec-4 macos-14 attempts were cancelled with no runner either).
+
+**CI 49324667952 failed without running (2026-12-14):** sixth consecutive
+runner-acquisition failure for 0973 (49308077818, 49311291032,
+49314513607, 49317824078, 49321183838, 49324667952 - all ~15m "job was
+not acquired by Runner of type hosted"). Redispatched as run
+**49328017987** (watch in background). Sustained macOS runner capacity
+drought since ~14:22Z; successes earlier today prove pipeline when
+acquired. Phone remains on permanent modem2 image, unaffected.
+
+**Server/laptop restart (2026-12-14):** user restarted the laptop while
+CI run 49328017987 (0973) was queued/running; the local gh watch died
+(exit 1073807364) but the GitHub run continued server-side. On resume,
+`gh run view 49328017987` showed the build job still in progress
+(triggered ~12 min earlier). Watch relaunched in background. Phone
+remains on permanent modem2 image, unaffected by the restart.
+
+**CI 49328017987 failed without running (2026-12-14):** seventh
+consecutive runner-acquisition failure for 0973 (49308077818,
+49311291032, 49314513607, 49317824078, 49321183838, 49324667952,
+49328017987 - all ~15m "job was not acquired by Runner of type hosted";
+drought since ~14:22Z despite successes earlier today). Redispatched
+as run **49331363533** (watch in background). Same commit 728d31c.
+Phone remains on permanent modem2 image, unaffected.
+
+**Kernel 0973 verified + modem3 image built (2026-12-14):** CI run
+49331363533 success (6m8s) after seven runner-acquisition failures; log
+shows Applying patch 0973, no skip. Kernel `xnu/out-0973/` sha256
+`3814c2c4f61dc7caa7b3edf3b02f3a8c378b770f36aebe8f964e411bc90e40ed`:
+contains sweetbllevel, phone modem.mdt offset 0x533c600, regdomain cycle
+array {0x6c,0x60,0x37,0x10,0x64,0x69} (LE bytes verified), LSE clean.
+Image `shim/out/ginkgo-v0gz-modem3.img` (sha256
+`c283cb727938df23b9f873784265850c80136364072fd03573b44521db5e05d3`) =
+0973 kernel + ts-gpu ADT + modem=1 wifi=1 sweetbllevel=2047 sweettouch=2.
+Not yet flashed/booted: awaiting user confirmation (flash vs temp).
+Test: tap Join repeatedly; each tap cycles to next regdomain attempt
+(2=o2 with 0x6c, 4=0x60, 6=0x37, 8=0x10, 10=0x64, 12=0x69); log pull via
+recovery afterwards shows which attempt (if any) passed VDEV_START.
+
+**Boot partition now = modem3 image (2026-12-14):** user confirmed flash
+(rather than temp boot). Verified fastboot, `fastboot flash boot
+shim/out/ginkgo-v0gz-modem3.img` -> Sending OKAY 0.186 s, Writing OKAY
+0.028 s, `fastboot reboot` OKAY. Permanent boot now: 0973 kernel
+(regdomain cycling), phone modem tables, GPU+touch fw (ts-gpu ADT),
+sweetbllevel=2047, modem=1 wifi=1. Reverts: modem2/ts/stock images on
+disk. Awaiting user test: after modem load (~15 min), tap Join on
+JUANSAVEDRA172 repeatedly - attempts 2/4/6/8/10/12 cycle regdomains
+0x6c/0x60/0x37/0x10/0x64/0x69; if all fail, recovery log pull shows each
+VDEV_START_RESP status.
+
+**Join still failing on modem3 (2026-12-14, user photo):** iOS alert
+"Unable to join the network JUANSAVEDRA172. This network is operating on
+Wi-Fi channels in use by several other nearby networks..." (generic iOS
+join-failure alert). Unknown how many Join taps were made (attempts
+cycle regdomains only on even attempts: 2=0x6c, 4=0x60, 6=0x37, 8=0x10,
+10=0x64, 12=0x69). Next: recovery log pull (routine) to count attempts
+and VDEV_START_RESP status per regdomain on the 0973 kernel.
+
+**Join attempts count = 4 (2026-12-14, user report):** on modem3 boot the
+user tapped Join 4 times total. With 0973 cycling (order {2,0,2,0},
+variant increments per join): attempt1 no-regdomain, attempt2 0x6c,
+attempt3 no-regdomain, attempt4 0x60. Candidates 0x37/0x10/0x64/0x69 not
+yet tried (attempts 6/8/10/12). Pulling log via OrangeFox to confirm
+per-attempt VDEV_START_RESP statuses before more taps.
+
+**Modem3 join attempts 1-3 (2026-12-14, log):** attempt1 no-regdomain,
+attempt2 regdomain 0x6c sent ok, attempt3 no-regdomain - ALL fail
+VDEV_START_RESP status -1 (join failed 5 state 1). No attempt4 line in
+log (user tapped 4x total; 4th may have missed the 10 s log flush or
+never reached the driver). Untried join-time candidates: 0x60 (attempt4),
+0x37 (6), 0x10 (8), 0x64 (10), 0x69 (12). Code notes: station MAC is
+hardcoded our_mac 02:54:4F:50:41:5A used in mgmt frames; fw-reported MAC
+is 00:00:00:00:00:00 (WMI READY log); WMI INIT flow (SERVICE_READY ->
+INIT) sends NO regdomain (ath10k sends SET_REGDOMAIN at init) - if
+join-time cycling fails all candidates, next patch 0974: send regdomain
+at INIT (wifi_rd forced or per-boot candidate) instead of/in addition.
+Phone rebooted from OrangeFox back toward permanent modem3 boot
+(fastboot reboot status-read error after adb reboot bootloader; device
+then absent from fastboot/adb = booting iOS).
+
+**Modem3 fresh-boot join still failing (2026-12-14, user report):** after
+rebooting back to permanent modem3 and tapping Join repeatedly (up to 8
+attempts instructed; exact count to confirm from log), join still fails
+same way; touch and brightness remain good. If log confirms attempts
+1-8 all VDEV_START_RESP -1 across regdomains none/0x6c/0x60/0x37/0x10,
+join-time regdomain is exonerated -> next suspects: regdomain must be
+set at WMI INIT (ath10k style, currently INIT sends none), fw MAC zero,
+or BDF/board mismatch. Plan: pull log via OrangeFox (again), inspect
+INIT/MAC code, patch 0974 = send regdomain at INIT honoring wifi_rd
+(default 0x6c), then test codes via cmdline-only variant images (no CI
+per code).
+
+**0974 regdomain-at-INIT prepared (2026-12-14):** code inspection showed
+WMI INIT flow sends no regdomain (SERVICE_READY -> INIT -> READY ->
+htt_start/scan), while ath10k sends SET_REGDOMAIN right after init. The
+station MAC is set at VDEV_CREATE (our_mac 02:54:4F:50:41:5A), so the
+zero fw-reported MAC is likely cosmetic. Patch 0974 (diff vs post-0973
+source, git-apply validated) sends w_set_regdomain at READY before
+htt_start: code = wifi_rd boot arg (decimal) if forced else default
+0x6c, with a TopazModem log line. Committed `1bf2016`, pushed, CI run
+**49338331222** dispatched (watch in background; expect runner roulette).
+Next: pull log of the current modem3 boot (user to reboot into OrangeFox)
+to confirm attempts 1-8 statuses; when 0974 CI is green, build variant
+images per wifi_rd code (108 world default, 55 ETSI, 16 FCC, 96 WOR0 -
+cmdline only, no CI per code) and test join per code.
+
+**Modem3 join attempts 1-9 all fail VDEV_START -1 (2026-12-14, log
+modem3b):** fresh modem3 boot, user tapped repeatedly; driver logged
+attempts 1-9 for JUANSAVEDRA172 2412 MHz WPA2: 1 none, 2 regdomain 0x6c
+sent ok, 3 none, 4 0x60 ok, 5 none, 6 0x37 ok, 7 none, 8 0x10 ok, 9 none
+- EVERY attempt VDEV_START_RESP status -1 (tlv 40), join failed (5)
+state 1. Join-time regdomain cycling exonerated. Next: 0974 sends
+regdomain at WMI READY/INIT (CI run 49338331222 in background); test
+matrix via cmdline-only variant images (wifi_rd decimal: default world
+0x6c, ETSI 55, FCC 16, WOR0 96). If INIT-time also fails, remaining
+suspects: BDF board_id ff generic data, HT/extended vdev-start params
+(authors variants tested pre-0973), chain masks (fw crashes per source
+comment), MAC zero fw-reported (host sets our_mac at VDEV_CREATE).
+Phone rebooted from OrangeFox back toward permanent modem3 boot.
+
+**CI 49338331222 failed without running (2026-12-14):** runner
+acquisition failure again (~15m, "job was not acquired by Runner of type
+hosted") on first 0974 attempt. Redispatched as run **49341680293**
+(watch in background). Same commit 1bf2016. Phone on permanent modem3
+image (attempts 1-9 all VDEV_START -1; join-time regdomain exonerated).
+
+**CI 49341680293 failed without running (2026-12-14):** second
+runner-acquisition failure for 0974 (49338331222, 49341680293 - both
+~15m "job was not acquired by Runner of type hosted"). Redispatched as
+run **49345066497** (watch in background). Same commit 1bf2016. Phone
+remains on permanent modem3 image (join attempts 1-9 all VDEV_START -1).
+
+**CI 49345066497 failed without running (2026-12-14):** third
+runner-acquisition failure for 0974 (49338331222, 49341680293,
+49345066497 - all ~15m "job was not acquired by Runner of type hosted").
+Redispatched as run **49348427831** (watch in background). Same commit
+1bf2016. Phone remains on permanent modem3 image.
+
+**CI 49348427831 failed without running (2026-12-14):** fourth
+runner-acquisition failure for 0974 (49338331222, 49341680293,
+49345066497, 49348427831 - all ~15m "job was not acquired by Runner of
+type hosted"). Redispatched as run **49351641214** (watch in
+background). Same commit 1bf2016. Phone remains on permanent modem3.
+
+**CI 49351641214 cancelled by user request (2026-12-14):** user asked to
+cancel the queued 0974 run and relaunch. Cancelled 49351641214 and
+redispatched as run **49352950193** (same commit 1bf2016, SWEET,
+DEVELOPMENT, keep_going=true). Watch started in background.
+
+**CI 49352950193 failed without running (2026-12-14):** runner-acquisition
+failure for 0974 (~15m, "job was not acquired by Runner of type hosted").
+Redispatched as run **49356126203** (same commit 1bf2016, SWEET,
+DEVELOPMENT, keep_going=true). Watch started in background.
+
+**CI 49356126203 failed without running (2026-12-14):** runner-acquisition
+failure for 0974 (~15m, "job was not acquired by Runner of type hosted").
+Background relaunch command redispatched as run **49359306678** (same commit
+1bf2016, SWEET, DEVELOPMENT, keep_going=true); run was queued at last check.
+No active watch on 49359306678 (user paused for later).
+
+**Handoff (paused):** device `boot` remains `shim/out/ginkgo-v0gz-modem3.img`
+(0973, modem=1 wifi=1 sweetbllevel=2047 sweettouch=2). WiFi scans; join to
+JUANSAVEDRA172 fails with VDEV_START_RESP status -1 on attempts 1-9 across
+regdomains none/0x6c/0x60/0x37/0x10 (join-time regdomain exonerated). Patch
+0974 (`1bf2016`) sends regdomain at WMI READY (default 0x6c, override via
+`wifi_rd=` decimal) but no green CI artifact yet due to repeated runner
+acquisition failures. Next when resuming: check run 49359306678; if green,
+download kernel artifact, verify strings (`sweetbllevel`, regdomain-at-READY
+log), build cmdline-only wifi_rd variant images (default/world 0x6c, ETSI 55,
+FCC 16, WOR0 96) and test join (confirm before any flash). If still failing,
+inspect INIT/BDF/chain-mask/MAC suspects in TopazModem.
+
+**Resumed 2026-12-14 (later):** run 49359306678 confirmed failed without
+running (runner acquisition, ~15m, plus macOS arm64 capacity annotation).
+Redispatched 0974 (commit 1bf2016) as run **49373071180** (SWEET,
+DEVELOPMENT, keep_going=true); watch in background. Phone unchanged on
+permanent modem3 image (join attempts 1-9 all VDEV_START_RESP -1;
+join-time regdomain exonerated). Next on green CI: download artifact,
+verify 0974 strings, build wifi_rd cmdline variant images only (default
+0x6c, ETSI 55, FCC 16, WOR0 96), confirm with user before any flash.
+
+**CI 49373071180 failed without running (2026-12-14):** runner-acquisition
+failure for 0974 (~15m, "job was not acquired by Runner of type hosted").
+Redispatched as run **49376273434** (same commit 1bf2016, SWEET,
+DEVELOPMENT, keep_going=true). Watch started in background.
+
+**CI 49376273434 failed without running (2026-12-14):** runner-acquisition
+failure for 0974 (~15m, "job was not acquired by Runner of type hosted").
+Redispatched as run **49379454268** (same commit 1bf2016, SWEET,
+DEVELOPMENT, keep_going=true). Watch started in background.
+
+**CI 49379454268 failed without running (2026-12-14):** runner-acquisition
+failure for 0974 (~15m, "job was not acquired by Runner of type hosted").
+Redispatched as run **49382733012** (same commit 1bf2016, SWEET,
+DEVELOPMENT, keep_going=true). Watch started in background.
+
+**CI 49382733012 failed without running (2026-12-14):** runner-acquisition
+failure for 0974 (~15m, "job was not acquired by Runner of type hosted").
+Redispatched as run **49385844025** (same commit 1bf2016, SWEET,
+DEVELOPMENT, keep_going=true). Watch started in background.
+
+**CI 49385844025 GREEN (2026-12-14):** 0974 kernel finally built (runner
+acquired after ~10m queue, build 6m25s, all steps OK) on commit 1bf2016.
+Artifact downloaded to `xnu/out-0974/`; kernel sha256
+`11bc0516820dc241d43c99a0688e4f8fd57c802595d396fc8cc4eda7ccb2cba3`:
+contains sweetbllevel, wifi_rd, `TopazModem: t=%u ms: wmi: REGDOMAIN %#x
+at READY sent %s`, phone modem.mdt offset 0x533c600, and the 0973
+regdomain cycle array {0x6c,0x60,0x37,0x10,0x64,0x69}.
+
+**Modem4 images built + verified (2026-12-14, NOT flashed):** recipe =
+tmp/build_0973test.py adapted (tmp/build_0974test.py): 0974 kernel +
+ginkgo-ts-gpu ADT + modem3 cmdline, payload swapped into the Dec-4 pure
+shim Image (167936 B), size@16 patched, gzip-9 + stock-ginkgo.dtb,
+mkbootimg v0 (ramdisk.bin, console=null).
+- `shim/out/ginkgo-v0gz-modem4.img` (default: code sends 0x6c at READY,
+  no wifi_rd arg) sha256 `510ecf9ae3e62eb6cd4aee180a70cd72ba854bf0499229d22387dd6bfeac57ec`
+- `shim/out/ginkgo-v0gz-modem4-rd55.img` (wifi_rd=55 ETSI) sha256 `c9f92a572840ea677fe64a3f45ffe41249c390c6e2ebbe4a18d4b71a46a85615`
+- `shim/out/ginkgo-v0gz-modem4-rd16.img` (wifi_rd=16 FCC) sha256 `5966e3a21b4da982731778287906d283d8aa29198eb250862e8dd6dbd833a23f`
+- `shim/out/ginkgo-v0gz-modem4-rd96.img` (wifi_rd=96 WOR0) sha256 `e15b754805751b2542ee0af5a94e60ab52ff4f85629368a3833f75312821374a`
+Verification (tmp/verify0974.py): unpack_bootv2 header v0/console=null,
+DTB tail == stock-ginkgo.dtb, gunzip(Image) == Image-modem4*, size@16 ==
+len, payload tail byte-identical, cmdline exact per variant, ADT needles
+(touch-firmware/gpu-zap-mdt/gpu-zap-seg/gpu-sqe) present. Modem3 ref sha
+still c283cb72... Phone `boot` unchanged (still modem3/0973).
+Next: user confirmation to flash (preferred so far) or temp-boot modem4
+default; then ONE Join tap on JUANSAVEDRA172 (clean READY-time test -
+0973 join-time cycling still active on later attempts), report result;
+recovery log pull shows `REGDOMAIN %#x at READY sent ok` + VDEV_START.
+If default fails, test rd55/rd16/rd96 cmdline variants (no CI needed).
+
+**Boot partition now = modem4 image (2026-12-14):** user confirmed flash
+(rather than temp boot). Verified fastboot, `fastboot flash boot
+shim/out/ginkgo-v0gz-modem4.img` (0974 kernel, default wifi_rd=0x6c sent
+at WMI READY, ts-gpu ADT, sweetbllevel=2047 sweettouch=2 modem=1 wifi=1)
+-> Sending OKAY 0.180 s, Writing OKAY 0.023 s; `fastboot reboot` OKAY.
+Permanent boot now: 0974. Reverts on disk: modem3 (0973), modem2 (0972),
+ts, stock D:\ginkgo\boot.img.
+**Test instructions given:** wait for home screen + WiFi auto-on/networks
+(modem load ~15 min), then ONE Join tap on JUANSAVEDRA172 (clean
+READY-time regdomain test; 0973 join-time cycling only kicks in on later
+even attempts). Report: connected or exact iOS error; brightness/touch.
+Then recovery log pull shows `wmi: REGDOMAIN 0x6c at READY sent ok` and
+VDEV_START_RESP status per attempt. If default fails, flash rd55/rd16/
+rd96 cmdline variants in turn (images already built/verified).
+
+**Modem4 (0974) default boot result (2026-12-14, user report):** user
+flashed modem4 and rebooted. Brightness and touch still good. Wi-Fi
+"still the same" (join fails) on default image (wifi_rd default 0x6c
+sent at WMI READY). Number of Join taps / exact iOS error not captured
+yet. Next: pull log via OrangeFox to confirm `REGDOMAIN 0x6c at READY
+sent ok` line present and see VDEV_START_RESP for the attempt(s); then
+try cmdline variants (wifi_rd=55 ETSI, 16 FCC, 96 WOR0) one by one,
+confirming each flash with user.
+
+**Modem4 (0974) log pulled (2026-12-14, OrangeFox):** log shows
+`TopazModem: t=2670 ms: wmi: REGDOMAIN 0x6c at READY sent ok` (0974
+worked as intended). Single clean join attempt: JUANSAVEDRA172 2412 MHz
+WPA2, ATTEMPT 1 params 0 regdomain 0 (join-time regdomain not applied on
+attempt 1, as before) -> VDEV_START_RESP status -1 (tlv 40), join failed
+(5) state 1. So READY-time regdomain 0x6c did NOT fix VDEV_START -1.
+Phone rebooted from OrangeFox back toward fastboot/iOS after log pull.
+Next: try cmdline wifi_rd variants (images ready): rd55 (ETSI 0x37),
+rd16 (FCC 0x10), rd96 (WOR0 0x60) - one at a time, confirm before each
+flash; each test = one clean Join tap then log pull. If all regdomains
+fail at READY too, suspect BDF/board-id-ff generic, vdev start params,
+or chain-mask/FW config (not regdomain).
+
+**Audio test image built + TEMP-BOOTED (2026-12-15, user requested):**
+`shim/out/ginkgo-v0gz-modem4-audio.img` (sha256
+`d2e183bb73840ecee75aacb3485885acc93531517f5b5861a98258669d9fc5a2`,
+6545408 B) = 0974 kernel (sha256 11bc0516..., same as modem4) +
+ginkgo-ts-gpu ADT + modem4 cmdline plus `adsp=1 adsp_tone=10` (10 s 1 kHz
+tone once codec up, per 0145). Verified: cmdline exact, ADT needles
+present, gunzip(Image-dtb minus stock dtb) == Image-modem4-audio, payload
+tail matches. Build script: `tmp/build_0974audio.py`.
+
+User confirmed "armarla pero lo arrancas temporalmente" (no flash).
+Phone was in fastboot (1803370c); ran `fastboot boot
+shim/out/ginkgo-v0gz-modem4-audio.img` -> Sending OKAY 0.158 s, Booting
+OKAY 0.192 s. Boot partition remains modem4 default (0974, wifi_rd 0x6c
+READY) from previous permanent flash; userdata untouched. On reboot/power
+cycle the device returns to permanent modem4.
+
+Test: listen for ~10 s 1 kHz tone after boot/modem+adsp load (may take
+minutes). Then pull persistent log via OrangeFox temp boot + adb dd +
+`python3 tools/sweet-log.py ... 512` and grep `TopazAudio|adsp|SPF|codec|sia8159|WCD937|PAS|SMP2P|GLINK|QRTR|GPR`.
+Risk: TopazAudio constants are topaz/SM6225 (ADSP carveout/addr/SWR/RX/TX/
+WCD937 reset/amp I2C path) and may not match ginkgo/SM6125; tone may not
+play but log should show where it fails.
+
+**Next patch (2026-12-15): ginkgo ADSP carveout for audio.** From the temp-boot
+`adsp=1 adsp_tone=10` log (`tmp/logarea6.bin` -> `tmp/audio-log.txt`):
+`TopazAudio: phdrs=29 hash=1 region 55300000..57500000 relocate=1` then
+`no hash segment, or segments outside the carveout 53800000+2300000` (topaz
+constants) -> PAS never ran, no tone. Ginkgo DT `pil_adsp_region@55300000`
+is only 0x1e00000 (30MB), but `image/adsp.mdt` phdrs span 0x55300000..0x57500000
+(34MB). Patch 0975 (`xnu/patches/0975-ginkgo-adsp-carveout-sm6125.patch`,
+commit `310fde2`, pushed to `mine/ginkgo`) changes `ADSP_CARVE_PA/SIZE` to
+`0x55300000/0x02200000`. It deliberately extends 4MB past the DTB ADSP
+reservation into unused `ips_fw`/`ipa_gsi` small reservations; this is a
+temp-boot experiment only. Started CI run `49616269519` (queued, commit
+`310fde2`) via GitHub API. Next: wait for CI, download kernel artifact,
+build `modem4-audio2` temp-boot image, `fastboot boot` only with user
+confirmation, then pull log and inspect `TopazAudio:` PAS/SMP2P/SPF/codec.
+
+CI retry for 0975 (2026-12-15): first run `49616269519` completed failure
+(job `152798970694` cancelled; runner acquisition, no compile log available
+via token). User asked me to relaunch: `49621257561` queued at
+2026-12-15T18:57:34Z, same commit `310fde2`, workflow xnu.yml inputs
+13.5/DEVELOPMENT/SWEET/keep_going=true. Awaiting result; next is kernel
+download + temp-boot image `modem4-audio2` only after user confirmation.
+
+CI 0975 status (2026-12-15): run `49621257561` failed after 15m2s with
+annotation `The job was not acquired by Runner of type hosted even after
+multiple attempts` (macOS runner capacity), not a compile error; `gh` is
+now available in WSL (`gh version 2.45.0`, logged in as vizPilot), so this
+is confirmed via `gh run view`. Relaunched with `gh workflow run xnu
+--repo vizPilot/ios-ginkgo --ref ginkgo -f macos_version=13.5
+-f kernel_config=DEVELOPMENT -f machine_config=SWEET -f keep_going=true`:
+run `49627552617` queued at 2026-12-15T19:28:06Z. Previous `49616269519`
+also failed the same way. Next: wait for green, download kernel, build
+temp-boot `modem4-audio2`, ask user before `fastboot boot`.
+
+CI 0975 status (2026-12-15): `49627552617` also failed after 15m5s with
+the same annotation `The job was not acquired by Runner of type hosted even
+after multiple attempts` (macOS runner capacity, not compile). Three
+consecutive failures: `49616269519`, `49621257561`, `49627552617`; last
+green was `49385844025` (2026-12-14). User asked for the commands to
+relaunch/watch themselves; provided `gh workflow run xnu --repo
+vizPilot/ios-ginkgo --ref ginkgo -f macos_version=13.5 -f
+kernel_config=DEVELOPMENT -f machine_config=SWEET -f keep_going=true`,
+`gh run list ...`, `gh run view <ID> ...`, `gh run watch <ID> --exit-status`,
+and `gh run download <ID> -n xnu-kernel -D xnu/out-0975`. No further CI run
+launched by me. Next: wait for a green run, download kernel, build
+temp-boot `modem4-audio2`, ask user before `fastboot boot`.
+
+CI retry loop started (2026-12-15, user asked "puedes reintentarlo muchas
+veces?"): `tmp/retry_ci_0975.sh 20` running in background (shell id
+`sh_27b5a9f42001aTyxvpzAUWOHAb`, WSL PID 17968). It watches the newest xnu
+run; if completed/failed it relaunches with the same inputs, up to 20
+attempts, logging every run id + conclusion to `tmp/ci0975-retry.log`, and
+exits 0 on first `success`. No device changes. To stop:
+`pkill -f retry_ci_0975.sh` inside WSL. Next after success: download
+`xnu-kernel` artifact, build temp-boot `modem4-audio2`, ask user before
+`fastboot boot`.
+
+CI retry loop result (2026-12-15): background loop `tmp/retry_ci_0975.sh 20`
+(shell `sh_27b5a9f42001aTyxvpzAUWOHAb`) finished exit 0. Runs:
+`49637761921` failure (attempt 1), `49640869580` failure (2),
+`49643994457` failure (3), `49647087472` **success** (4), commit `310fde2`
+(0975). Green run URL: https://github.com/vizPilot/ios-ginkgo/actions/runs/49647087472.
+Downloaded `xnu-kernel` to `xnu/out-0975/`: `kernel.development.sweet`
+sha256 `9119d887e3faa487f05ec5d98639f1a19c243f499ca7083615945b95af8461c2`.
+Next: build temp-boot `modem4-audio2` (0975 kernel + ginkgo-ts-gpu.adt +
+same modem4 cmdline plus `adsp=1 adsp_tone=10`), verify, then ask user
+before `fastboot boot`.
+
+**0976 (2026-12-15): ADSP GPR channel up on client OPEN_ACK.** From 0975
+temp-boot log (`tmp/audio2-log.txt`): ADSP PAS/SMP2P/GLINK/QRTR/pd-mapper
+all up, but `adsp_apps` (GPR) stayed `lcid 2 rcid 0 down rx 0 tx 0,
+remote intents 0` and `SPF -1` at 60s because we sent OPEN and got OPEN_ACK
+but ADSP never sent its own OPEN, so `chan_up()` (remote_open && open_acked)
+was false. Patch `0976-ginkgo-adsp-gpr-client-open.patch` makes `chan_up()`
+return true for an acked client-opened channel (open_acked && (open_sent ||
+remote_open)). Commit `eff274d` pushed to `mine/ginkgo`. Launched CI run
+`49653035167` (queued). Next: wait for green, download kernel, build
+`modem4-audio3` temp-boot image (`adsp=1 adsp_tone=10`), verify, ask user
+before `fastboot boot`, then pull log and confirm SPF/codec/tone.
+
+**0976 image built (2026-12-15):** CI run `49653035167` success (commit
+`eff274d`). Kernel `xnu/out-0976/kernel.development.sweet` sha256
+`f47bc62703e9e43e65c9f054eb4974e3a05779aa97c0581fb552b6c47f00308b`.
+Built temp-boot `shim/out/ginkgo-v0gz-modem4-audio3.img` (len 6541312,
+sha256 `225a967c97e3515618661f0b53679e92b398b17bb62d85b3091200bd50b8cc37`)
+from 0976 kernel + `ginkgo-ts-gpu.adt` + modem4 cmdline plus
+`adsp=1 adsp_tone=10`; gunzip+dtb roundtrip verified, touch/gpu needles
+present. Not booted yet; awaiting user confirmation (device must be in
+fastboot). `boot` permanent still modem4; `userdata` untouched.
+
+Booted temp (2026-12-15): user confirmed fastboot was ready; `fastboot boot
+shim/out/ginkgo-v0gz-modem4-audio3.img` -> Sending OKAY 0.152s, Booting OKAY
+0.191s (no flash). Awaiting user report: did tone play? then reboot to
+OrangeFox for log pull.
+
+**0976 boot result (2026-12-15, log `tmp/logarea8.bin` -> `tmp/audio3-log.txt`):**
+no sound. ADSP PAS/SMP2P/QRTR/pd-mapper still up, but `adsp_apps` remained
+`lcid 2 rcid 0 down rx 0 tx 0, remote intents 0` and `SPF -1` at 60s —
+identical to 0975, meaning 0976 did NOT take effect. Root cause: committed
+patch `0976-ginkgo-adsp-gpr-client-open.patch` (commit `eff274d`) had a bad
+hunk header (`+555,14` but actual new-line count is 13) so `git apply`
+reports `corrupt patch at line 37`; CI run `49653035167` was green but the
+patch was likely not applied by the build script. Local patch fixed to
+`+555,13` and verified with `git apply --check/apply` against a synthetic
+before-tree. Next: commit fixed patch, push, relaunch CI, rebuild
+`modem4-audio3b` temp-boot image, ask user before fastboot boot.
