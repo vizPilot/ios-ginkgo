@@ -1414,3 +1414,10 @@ Built temp-boot `shim/out/ginkgo-v0gz-modem4-audio3b.img` (len 6545408,
 sha256 `9034515db6a1dc640978a3e93c3f8d9434b052e0a96f35025ad393a379684034`)
 with modem4+`adsp=1 adsp_tone=10`; cmdline/ADT needles/gunzip+dtb verified.
 Not booted yet; awaiting device in fastboot and user confirmation.
+
+Booted temp 0976b (2026-12-16): user confirmed `fastboot boot` of
+`shim/out/ginkgo-v0gz-modem4-audio3b.img` -> Sending OKAY 0.150s, Booting
+OKAY 0.194s (no flash). Awaiting user: did the 1 kHz / 10 s tone play?
+Then reboot to OrangeFox and pull persistent log for `TopazAudio`
+(`adsp_apps`, GPR/APM, SPF state, codec/sia8159/WCD937/tone). Permanent
+`boot` remains modem4; `userdata` untouched.
