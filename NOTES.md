@@ -1421,3 +1421,36 @@ OKAY 0.194s (no flash). Awaiting user: did the 1 kHz / 10 s tone play?
 Then reboot to OrangeFox and pull persistent log for `TopazAudio`
 (`adsp_apps`, GPR/APM, SPF state, codec/sia8159/WCD937/tone). Permanent
 `boot` remains modem4; `userdata` untouched.
+
+
+**0977 (2026-12-16): switch ginkgo ADSP audio from topaz GPR to APR.** The
+0976b log (`tmp/audio3b-log.txt`) had GLINK OPEN/OPEN_ACK on `adsp_apps`
+followed immediately by `*** ADSP FATAL (slave-kernel 00000007) ***` and
+`EX:kernel:0x0:irq18:0x12b:PC=0x0`: sending GPR to that channel is wrong
+for ginkgo. Stock DTB has no `adsp_apps`; `/soc/qcom,glink/adsp`
+declares `qcom,apr_tal_rpmsg { qcom,glink-channels = "apr_audio_svc";
+qcom,intents = <0x200 0x14>; }`. Reference implementation
+`oosexgang/hakios-xnu-kernel` `drivers/board/adsp.c` has the full APR
+bring-up for this channel (20-byte APR header, domains ADSP 4 / APPS 5,
+core service 3, opcode `AVCS_CMD_ADSP_EVENT_GET_STATE` = 0x0001290c,
+response 0x0001290d with a 32-bit state word). Patch
+`xnu/patches/0977-ginkgo-adsp-apr.patch` (commit `f67b43c`, pushed to
+`mine/ginkgo`) registers `apr_audio_svc`, restores the normal GLINK
+`chan_up()` rule (remote OPEN + OPEN_ACK; 0976b's ack-only rule is
+reverted), asks the ADSP core service for audio state every 500 ms
+(up to 120 asks), logs the first state change, then asks for the service
+versions once state == 1. No AFE/ASM/ADM packets are sent yet and all
+old GPR/codec/tone code is left compiled but uncalled. The status line
+now reports `APR state` instead of `SPF`.
+
+Verified patch with `git apply --check` + `git apply` on a synthetic
+before-tree and byte-compared the result to the edited source tree.
+CI retry loop `tmp/retry_ci_0977.sh 20` launched in background
+(shell `sh_27f049d47001YvhXwaX0DlpS6L`, log `tmp/ci0977-retry.log`).
+Next after green: download `xnu-kernel` to `xnu/out-0977`, build a
+temp-boot image with the modem4 cmdline plus `adsp=1` (and optionally
+`adsp_tone=10` only once AFE/ASM/ADM are implemented), verify, ask user
+before `fastboot boot`, then pull/decode the log and look for
+`apr_audio_svc`, `apr rx`, `APR ADSP audio state`, `apr versions`,
+`ADSP FATAL`, and the GLINK channel summary. Permanent `boot` and
+`userdata` remain untouched.
