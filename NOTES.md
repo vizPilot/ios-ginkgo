@@ -1400,3 +1400,17 @@ patch was likely not applied by the build script. Local patch fixed to
 `+555,13` and verified with `git apply --check/apply` against a synthetic
 before-tree. Next: commit fixed patch, push, relaunch CI, rebuild
 `modem4-audio3b` temp-boot image, ask user before fastboot boot.
+
+**0976b (2026-12-16): fixed corrupt 0976 patch.** After 0976 temp boot no
+tone and log unchanged; found committed `0976-...patch` had hunk header
+`+555,14` with 13 actual new lines, so `git apply` said `corrupt patch at
+line 37`; CI green run `49653035167` therefore did not include the code
+change. Fixed local patch to `+555,13`, verified with git apply on a
+synthetic before-tree, committed as `3a11850` (includes NOTES), pushed to
+`mine/ginkgo`. CI run `49801938306` completed success (commit `3a11850`,
+6m54s). Kernel `xnu/out-0976b/kernel.development.sweet` sha256
+`3ea2b1894804bc63cd7745428bf9b21636d3ea50590fedf21f424af6e3cd602b`.
+Built temp-boot `shim/out/ginkgo-v0gz-modem4-audio3b.img` (len 6545408,
+sha256 `9034515db6a1dc640978a3e93c3f8d9434b052e0a96f35025ad393a379684034`)
+with modem4+`adsp=1 adsp_tone=10`; cmdline/ADT needles/gunzip+dtb verified.
+Not booted yet; awaiting device in fastboot and user confirmation.
