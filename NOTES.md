@@ -1579,3 +1579,15 @@ OK. So S2CR write took but SMR read back zero. Next: 0979 diagnostic with
 mask 0 (exact SID 0x41 is enough for one buffer) plus SMR-before/after
 reads; do not send ASM packet until identity reports OK. boot/userdata
 untouched.
+
+
+**0979 (2026-12-17): audio SMMU exact-SID diagnostic.** Added
+`xnu/patches/0979-ginkgo-audio-smmu-exact.patch`: after the 0978 code path,
+use `AUDIO_SID_MASK = 0` (exact SID 0x41, sufficient for one buffer) and
+log SMR5/SMR6/SMR7 plus S2CR6 from the apps SMMU at 0x0C600000 immediately
+before/after `topaz_smmu_identity()`. No extra APR packets; ASM map is
+still only sent if identity succeeds. Verified with `git apply --check`
+against the 0978 source and a local syntax-only compile (0/1 failures).
+Next after green CI: temp-boot `modem4-audio6.img` (`adsp=1`), decode
+`logarea12.bin`, and read the SMMU before/after dumps to choose either a
+different SMR slot/mask or a direct SMR write fix.
