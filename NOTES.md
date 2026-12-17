@@ -1646,3 +1646,15 @@ Verified: patch applies byte-for-byte to the 0979 tree, and
 failures. Next after green CI: build `modem4-audio7.img` (`adsp=1`),
 user-confirmed temp boot, decode `logarea13.bin`, and read the amp revision,
 AFE results and fwk service versions. boot/userdata untouched.
+
+
+0980 CI: attempts 1-3 failed (same commit, runner/infra), attempt 4 run
+`50119159135` (commit `5cb12d8`) success. Kernel
+`xnu/out-0980/kernel.development.sweet` sha256
+`33aa6bdc31f5450d55befbaf6bf1463a2326ff45ea95fcfa7a1accf9d840c66f`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio7.img`
+(len 6537216, sha256 `45fd90f1c6d93caa1372ebf0893747186d640e229c0ef872fb98e40d9be2dfa0`)
+with `tmp/build_0980audio.py` (modem4 + `adsp=1`). Next: user-confirmed
+`fastboot boot`, ~60 s, reboot to OrangeFox, pull `logarea13.bin`, decode,
+and read `amp: MAX98927 revision`, `afe ... result`, `fwk svc`, MI2S clock,
+port start and DTMF. boot/userdata untouched.
