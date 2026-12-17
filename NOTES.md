@@ -1677,3 +1677,13 @@ parameter-wrapped one. Verified: patch applies byte-for-byte on the 0980
 tree and compiles syntax-only with 0/1 failures. Next: CI, build
 `modem4-audio8.img`, temp boot with `spk=1` first if the full boot panics
 again (the `spk=` argument needs no rebuild). boot/userdata untouched.
+
+
+0981 CI: run `50180669964` (commit `2e4c718`) success on attempt 1.
+Kernel `xnu/out-0981/kernel.development.sweet` sha256
+`684d9940f3098aa18d1f246ca63f6c8b4adcb507731aefcb773faa81614b6464`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio8.img`
+(len 6537216, sha256 `95ba1877c28c613d787246935ff82e8ad58119556d756a08373bee75f7a79d15`)
+with `tmp/build_0981audio.py` (modem4 + `adsp=1`, default `spk=7`). If it
+panics again, rebuild the same kernel locally with `spk=1..6` in the
+cmdline to bisect (no new CI needed). boot/userdata untouched.
