@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0981: ginkgo speaker - small TLMM map, stage gating, DTMF packet
+
+The 0980 boot panicked right after the ASM map: ml_io_map(TLMM,
+0xC00000) could not get 12 MiB and kmem_alloc failed (vm_kern.c:178).
+Map 512 KiB instead, which still covers GPIO 27 and 113..116.  Also make
+the sequence bisectable with spk=0..7 (1 TLMM+reset, 2 revision ID,
+3 amp init, 4 MI2S pins + bit clock, 5 AFE port start, 6 amp enable,
+7 DTMF) and send AFE_PORTS_CMD_DTMF_CTL as a bare AFE packet instead of
+wrapping the tone in a parameter header.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1578,7 +1578,7 @@
+ #define AFE_CLK_PRI_MI2S_IBIT                0x100u
+ 
+ #define TLMM_PA             0x04000000ull
+-#define TLMM_SIZE           0x00C00000u
++#define TLMM_SIZE           0x00080000u     /* 12 MiB failed kmem_alloc; GPIO <= 127 */
+ #define MAX98927_ADDR       0x3Au
+ #define MAX98927_REV_ID     0x01FFu
+ 
+@@ -1587,10 +1587,16 @@
+ extern "C" int sweet_i2c1_read16(uint8_t addr, uint16_t reg, uint8_t *buf, unsigned len);
+ 
+ static volatile uint8_t *tlmm;
+-static int amp_rev = -1;
++static int amp_rev = -1, speaker_stage = 7;
+ static bool speaker_done;
+ static uint32_t afe_last_status = 0xFFFFFFFFu;
+ 
++/*
++ * spk=0..7 bisects the speaker bring-up without a new build: 1 TLMM+reset,
++ * 2 revision ID, 3 amp init, 4 MI2S pins + bit clock, 5 AFE port start,
++ * 6 amp enable, 7 DTMF tone.  Default 7 (everything).
++ */
++
+ /* TLMM config for trinket: mux at bit 2, pull 0, drive 6, output enable 9; IO value bit 1 */
+ static void
+ tlmm_pin(unsigned n, uint32_t func, bool output, bool high)
+@@ -1716,6 +1722,9 @@
+ 	}
+ 	amp_rev = v;
+ 	LOG("t=%u.%03u amp: MAX98927 revision %02x at i2c 0x%02x", T, v, MAX98927_ADDR);
++	if (speaker_stage < 3) {
++		return true;
++	}
+ 	for (unsigned i = 0; i < sizeof(init) / sizeof(init[0]); i++) {
+ 		if (!max98927_wr(init[i].reg, init[i].val)) {
+ 			return false;
+@@ -1752,6 +1761,14 @@
+ 		return;
+ 	}
+ 	speaker_done = true;
++	(void)PE_parse_boot_argn("spk", &speaker_stage, sizeof(speaker_stage));
++	if (speaker_stage < 0 || speaker_stage > 7) {
++		speaker_stage = 7;
++	}
++	LOG("t=%u.%03u speaker: stage %d", T, speaker_stage);
++	if (speaker_stage < 1) {
++		return;
++	}
+ 	tlmm = (volatile uint8_t *)ml_io_map(TLMM_PA, TLMM_SIZE);
+ 	if (tlmm == NULL) {
+ 		LOG("t=%u.%03u speaker: TLMM map failed", T);
+@@ -1766,9 +1783,15 @@
+ 	IOSleep(1);
+ 	tlmm_pin(27, 0, true, true);
+ 	IOSleep(2);
++	if (speaker_stage < 2) {
++		return;
++	}
+ 	if (!max98927_probe()) {
+ 		return;
+ 	}
++	if (speaker_stage < 4) {
++		return;
++	}
+ 	/* PRI MI2S pins (ginkgo pinctrl: function pri_mi2s) */
+ 	tlmm_pin(113, 1, true, true);           /* SCK */
+ 	tlmm_pin(114, 1, true, true);           /* WS */
+@@ -1784,6 +1807,9 @@
+ 		return;
+ 	}
+ 	LOG("t=%u.%03u speaker: PRI MI2S RX 24-bit stereo 48 kHz configured", T);
++	if (speaker_stage < 5) {
++		return;
++	}
+ 	if (!apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, start, sizeof(start), 1000, &a)) {
+ 		return;
+ 	}
+@@ -1795,12 +1821,26 @@
+ 		}
+ 	}
+ 	LOG("t=%u.%03u speaker: PRI MI2S RX port started", T);
++	if (speaker_stage < 6) {
++		return;
++	}
+ 	/* amp on, then a short quiet DTMF tone into the port */
+ 	if (!max98927_wr(0x003A, 0x01) || !max98927_wr(0x00FF, 0x01)) {
+ 		return;
+ 	}
+ 	LOG("t=%u.%03u speaker: amp enabled", T);
+-	(void)afe_param(AFE_PORTS_CMD_DTMF_CTL, 0, 0, 0, &tone, sizeof(tone));
++	if (speaker_stage < 7) {
++		return;
++	}
++	/* AFE_PORTS_CMD_DTMF_CTL carries the tone directly, no param header */
++	if (!apr_call(APR_SVC_AFE, 0, AFE_PORTS_CMD_DTMF_CTL, &tone, sizeof(tone), 1000, &a)) {
++		return;
++	}
++	if (a.opcode == APR_BASIC_RSP_RESULT && a.length >= 8) {
++		LOG("t=%u.%03u afe %08x: result %u", T, AFE_PORTS_CMD_DTMF_CTL, a.words[1]);
++	} else {
++		LOG("t=%u.%03u afe %08x: rsp %08x len %u", T, AFE_PORTS_CMD_DTMF_CTL, a.opcode, a.length);
++	}
+ }
+ 
+ /* ---------------------------------------------------------------- codec (WCD937x AUX + sia8159) */

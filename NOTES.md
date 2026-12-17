@@ -1658,3 +1658,22 @@ with `tmp/build_0980audio.py` (modem4 + `adsp=1`). Next: user-confirmed
 `fastboot boot`, ~60 s, reboot to OrangeFox, pull `logarea13.bin`, decode,
 and read `amp: MAX98927 revision`, `afe ... result`, `fwk svc`, MI2S clock,
 port start and DTMF. boot/userdata untouched.
+
+
+**0980 boot (2026-12-17): PANIC - kmem_alloc, not audio.** User-reported
+kernel panic on the audio7 temp boot. The panic text on screen read
+`panic(cpu 2 caller 0xffffffe007b6d520): kmem_alloc(0xffffffe10d6f6800):
+failed with 3 @vm_kern.c:178` right after `ASM shared mem mapped: handle
+b0964f18`. `tmp/logarea13.bin` was stale (byte-identical decoded log to
+audio6: the panic happened before the ring was flushed to userdata), so
+the screen text was the only evidence. Cause: `ml_io_map(TLMM,
+0x00C00000)` asked for 12 MiB of kernel VA and the allocation failed.
+Fix in `xnu/patches/0981-ginkgo-speaker-tlmm-stage.patch`: TLMM map is
+512 KiB (covers GPIO 27 and 113..116), the speaker sequence is bisectable
+with boot arg `spk=0..7` (1 TLMM+reset, 2 revision ID, 3 amp init, 4 MI2S
+pins+bit clock, 5 AFE port start, 6 amp enable, 7 DTMF), and
+`AFE_PORTS_CMD_DTMF_CTL` is sent as a bare AFE packet instead of a
+parameter-wrapped one. Verified: patch applies byte-for-byte on the 0980
+tree and compiles syntax-only with 0/1 failures. Next: CI, build
+`modem4-audio8.img`, temp boot with `spk=1` first if the full boot panics
+again (the `spk=` argument needs no rebuild). boot/userdata untouched.
