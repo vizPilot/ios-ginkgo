@@ -1553,3 +1553,16 @@ Speaker-path research added while 0978 CI was pending:
   bit_width 24, channel_mode 1 (SD0), mono_stereo 0 (mono), ws_src 1
   (internal), sample_rate 48000, data_format 0. AFE port-set wrapper is
   `u16 port,u16 payload_size,u32[3]=0; u32 module,param,size,reserved`.
+
+
+0978 CI result: run `50069595553` (commit `cb187f8`) completed **success**
+(`tmp/ci0978-retry.log`). Kernel `xnu/out-0978/kernel.development.sweet`
+sha256 `3e19c659c15d1df44e912aac61df3e0364fcc67d76891e413e64a55b2371e88c`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio5.img`
+(len 6537216, sha256 `64e9187bced151e004fc3b4568a0e90988da91c6f04035bba571cb0333d2f1c0`)
+via `tmp/build_0978audio.py`: modem4 cmdline + `adsp=1`, no tone/codec/GPR.
+Next: ask user to confirm `fastboot boot` (temporary only), let it run
+~60 s, reboot to OrangeFox, pull logarea to `tmp/logarea11.bin`, decode with
+`python3 tools/sweet-log.py tmp/logarea11.bin tmp/audio5-log.txt 512`, and
+check `ASM shared mem mapped` / `ASM map` status, `ADSP FATAL`, and GLINK.
+Permanent `boot` and `userdata` remain untouched.
