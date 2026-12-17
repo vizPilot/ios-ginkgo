@@ -1454,10 +1454,25 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio4.img`
 (len 6537216, sha256
 `61413519bb9b5c19170e3468a26b7d4eae210fe33c06b244d3cda39479a5c2c7`)
 from 0977 kernel + `ginkgo-ts-gpu.adt` + modem4 cmdline plus `adsp=1`
-(no `adsp_tone`/codec path yet). Next: ask user to confirm `fastboot
-boot` (temporary, no flash), let it boot ~60s, reboot to OrangeFox, pull
-`/dev/block/by-name/userdata` logarea to `tmp/logarea10.bin`, decode with
-`python3 tools/sweet-log.py tmp/logarea10.bin tmp/audio4-log.txt 512`,
-and inspect for `apr_audio_svc`, `apr rx`, `APR ADSP audio state`,
-`apr versions`, `ADSP FATAL`, and GLINK channel summary. Permanent `boot`
-and `userdata` remain untouched.
+(no `adsp_tone`/codec path yet).
+
+Temp-booted 0977 as `modem4-audio4` (user confirmed `fastboot boot`;
+OKAY 0.180s/0.195s). Log `tmp/logarea10.bin` -> `tmp/audio4-log.txt`:
+`apr_audio_svc` opened both ways (rcid 5, lcid 2); first GET_STATE reply
+was BASIC_RSP_RESULT status 22 (not ready), second ask got opcode
+`0x0001290d` with state `1` -> logged `APR ADSP audio state = 1 (services
+UP) (after 2 asks)`; versions reply opcode `0x00012906` (80 B) followed.
+No `ADSP FATAL`. At 60s/120s status: `APR state 1 (2 asks, rx 3 tx 3)`,
+channel `apr_audio_svc` UP, remote intents 116. This confirms ginkgo APR
+control path is correct.
+
+Next: implement minimal ginkgo speaker bring-up on top of APR READY.
+Do not use adsp_apps/GPR. Use `hakios-sound.c` as reference but retarget
+for ginkgo: APR domains/services are same IDs but channel is apr_audio_svc;
+keep SMMU stream from DTB (`qcom,msm-audio-ion` iommus sid 0x41);
+map WCD937x/Bolero macro addrs from ginkgo DTB (`rx-macro@0a440000`,
+`tx-macro@0a460000`, `wsa-macro@0a480000`, sound `qcom,sm6150-asoc-snd`);
+determine speaker path (TDM/WSA/internal PA vs external amp GPIO120 reset)
+before sending AFE/ASM/ADM config. Add conservative logs for each APR
+command and keep `adsp_tone` off until graph start is proven safe.
+Permanent `boot`/`userdata` still untouched.
