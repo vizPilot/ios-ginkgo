@@ -1729,3 +1729,14 @@ forever) and runs one verbose 0x43 probe with per-phase prints; the
 speaker sequence now runs the AFE part even if the amp is missing, and
 the amp enable + tone only if the amp answered. Verified: applies
 byte-for-byte, compiles 0/2.
+
+
+0983 CI: run `50186523388` (commit `637397c`) success on attempt 1.
+Kernel `xnu/out-0983/kernel.development.sweet` sha256
+`9f89de24bbb99b969a36c6f8c64151e6387907ee7ceb4d3289b1d6eee6c39f49`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio10.img`
+(len 6541312, sha256 `388ffcbafefcb8194aa89a0aa9ba56d8bc812fcf80443ff531925c952de99b75`)
+with `tmp/build_0983audio.py` (modem4 + `adsp=1`). Next boot's log shows
+the SE1 register dump, whether the shared lock is busy, the verbose probe
+phases, and (independently of the amp) the AFE service/port results.
+boot/userdata untouched.
