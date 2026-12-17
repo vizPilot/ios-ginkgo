@@ -1703,3 +1703,14 @@ bus as a bus check, log each MAX98927 ID attempt error (2 attempts), and
 add checkpoints around reset/ID so the flushed log shows the last
 completed step. Verified: applies byte-for-byte on the 0981 tree,
 compiles 0/1.
+
+
+0982 CI: run `50183308685` (commit `d0669a4`) success on attempt 1.
+Kernel `xnu/out-0982/kernel.development.sweet` sha256
+`e7f454713a29328e930fb0991c74a205fe5eaebda08495db1ad20648089f1c1b`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio9.img`
+(len 6541312, sha256 `f111bde53749dd30b4278a2c0c88bf4704e7a7aea4295be2173dfdaa5538f66f`)
+with `tmp/build_0982audio.py` (modem4 + `adsp=1`, `spk=7`). The log of
+this boot will show the SE1 pin mux fix, the fsa4480 bus check and the
+MAX98927 ID error, so the next step is decided from its checkpoints.
+boot/userdata untouched.
