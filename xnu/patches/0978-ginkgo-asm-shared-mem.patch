@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0978: ginkgo ASM shared-memory map over APR
+
+After the core APR service reports state 1, give the ginkgo audio DMA
+stream (SID 0x41, mask 0x0f per audio-ion DT) an SMMU identity context
+and send ASM_CMD_SHARED_MEM_MAP_REGIONS for one 64 KiB pool buffer.
+This validates ASM routing and DSP-visible memory without starting any
+AFE port, ADM routing, ASM stream or tone. No GPR/adsp_apps packets.
+---
+ iokit/Kernel/arm/TopazAudio.cpp | 74 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 74 insertions(+)
+
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1466,6 +1466,76 @@
+ 	}
+ }
+ 
++/* ---------------------------------------------------------------- ASM shared-memory validation */
++
++/*
++ * ginkgo audio-ion has iommus = <0x62 0x41 0x00> and
++ * qcom,smmu-sid-mask = <0x00 0x0f>.  Give that stream an identity SMMU
++ * context, then ask the ASM service to map one 4 KiB-pool region.  This only
++ * validates APR routing and DSP-visible memory: no AFE port, ADM routing,
++ * ASM stream or tone is started here.  The DSP encodes the low SID nibble in
++ * address bits 32..35, as it does for the Android audio path.
++ */
++#define APR_SVC_ASM                         7
++#define ASM_CMD_SHARED_MEM_MAP_REGIONS      0x00010D92u
++#define ASM_CMDRSP_SHARED_MEM_MAP_REGIONS   0x00010D93u
++#define ASM_SHMEM_4K_POOL                   3u
++#define AUDIO_SID                           0x41u
++#define AUDIO_SID_MASK                      0x0fu
++#define AUDIO_BUF_BYTES                     0x10000u
++
++static uint32_t asm_map_handle, asm_map_status = 0xFFFFFFFFu;
++static bool asm_map_done;
++
++static void
++apr_asm_map_once(void)
++{
++	struct {
++		uint16_t pool, regions;
++		uint32_t flags, lsw, msw, size;
++	} __attribute__((packed)) req;
++	struct apr_answer a;
++	uint64_t pa, dsp_pa;
++	uint8_t *buf;
++
++	if (apr_state != 1 || asm_map_done) {
++		return;
++	}
++	asm_map_done = true;
++	if (!topaz_smmu_identity(AUDIO_SID, AUDIO_SID_MASK, "audio")) {
++		LOG("t=%u.%03u ASM map: audio SMMU identity failed", T);
++		asm_map_status = 1;
++		return;
++	}
++	buf = (uint8_t *)topaz_pool_alloc(AUDIO_BUF_BYTES, &pa);
++	if (buf == NULL) {
++		LOG("t=%u.%03u ASM map: no pool buffer", T);
++		asm_map_status = 2;
++		return;
++	}
++	dsp_pa = pa | ((uint64_t)(AUDIO_SID & 0xf) << 32);
++	req.pool = ASM_SHMEM_4K_POOL;
++	req.regions = 1;
++	req.flags = 0;
++	req.lsw = (uint32_t)dsp_pa;
++	req.msw = (uint32_t)(dsp_pa >> 32);
++	req.size = AUDIO_BUF_BYTES;
++	if (!apr_call(APR_SVC_ASM, 0, ASM_CMD_SHARED_MEM_MAP_REGIONS, &req, sizeof(req), 1000, &a)) {
++		LOG("t=%u.%03u ASM map: no reply", T);
++		asm_map_status = 3;
++		return;
++	}
++	if (a.opcode == ASM_CMDRSP_SHARED_MEM_MAP_REGIONS && a.length >= 4) {
++		asm_map_handle = a.words[0];
++		asm_map_status = 0;
++		LOG("t=%u.%03u *** ASM shared mem mapped: handle %08x (sid %x mask %x, pa %llx) ***", T, asm_map_handle,
++		    AUDIO_SID, AUDIO_SID_MASK, dsp_pa);
++	} else {
++		asm_map_status = 4;
++		LOG("t=%u.%03u ASM map: unexpected rsp %08x len %u: %08x %08x", T, a.opcode, a.length, a.words[0], a.words[1]);
++	}
++}
++
+ /* ---------------------------------------------------------------- codec (WCD937x AUX + sia8159) */
+ 
+ #define LPASS_PA            0x0A600000ull       /* RX/TX/VA macros, SoundWire masters, LPI TLMM, CGCRs */
+@@ -2082,6 +2152,7 @@
+ 		bool busy = glink_poll();
+ 		qrtr_poll();
+ 		apr_poll();
++		apr_asm_map_once();
+ 		if (*adsp_state & 1) {
+ 			LOG("t=%u.%03u *** ADSP FATAL (slave-kernel %08x) ***", T, *adsp_state);
+ 			crash_reason();
+@@ -2090,8 +2161,9 @@
+ 		if (ms() - last_status >= 60000) {
+ 			last_status = ms();
+ 			LOG("t=%u.%03u status: slave-kernel %08x, qrtr node %x hello %u, %u services, %u lookups, pd-mapper %u, "
+-			    "APR state %d (%u asks, rx %u tx %u)", T, *adsp_state, q_node, q_hello_rx, q_services, q_lookups,
+-			    q_pdreqs, (int)apr_state, apr_asks, apr_rx_pkts, apr_tx_pkts);
++			    "APR state %d (%u asks, rx %u tx %u), ASM map %d handle %08x", T, *adsp_state, q_node, q_hello_rx,
++			    q_services, q_lookups, q_pdreqs, (int)apr_state, apr_asks, apr_rx_pkts, apr_tx_pkts,
++			    (int)asm_map_status, asm_map_handle);
+ 			glink_summary();
+ 		}
+ 		if (busy) {

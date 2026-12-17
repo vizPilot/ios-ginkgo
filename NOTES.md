@@ -1505,3 +1505,25 @@ Research after the 0977 boot (read-only, no code changes yet):
   Safest next stage after confirmation: SMMU + ASM shared-mem map only
   (no port start/tone), then AFE/ADM/ASM graph one command at a time with
   basic-rsp checks and abort on any nonzero status or ADSP FATAL.
+
+
+**0978 (2026-12-17): validate ginkgo ASM shared-memory map over APR.** Added
+`xnu/patches/0978-ginkgo-asm-shared-mem.patch` (no GPR/adsp_apps, no AFE
+port, ADM routing, ASM stream or tone). After APR state 1 and the versions
+reply, it calls `topaz_smmu_identity(0x41, 0x0f, "audio")` (DT `audio-ion`
+SID/mask), allocates 64 KiB from the existing physically-contiguous pool,
+encodes the SID low nibble in DSP address bits 32..35 and sends
+`ASM_CMD_SHARED_MEM_MAP_REGIONS` (0x00010D92, pool 3) to ASM service 7
+port 0. The 60 s status line now also reports `ASM map <status> handle
+<handle>` (status 0 = success). Verified: patch applies byte-for-byte to
+the 0977 CI buildtree source, and `tools/xnu-cc.py` with the ios-ginkgo
+path fix compiled `TopazAudio.cpp` syntax-only with 0/1 failures
+(`tmp/xnu-cc-ginkgo2.py`, buildtree `tmp/bt0977`, log `tmp/run0977.log`).
+Speaker-path research conclusion: ginkgo stock playback routes to
+`PRI_MI2S_RX` (AFE port 0x1000 externally corroborated), 24-bit/48 kHz,
+and the vendor ACDB `IDP/IDP_Speaker_cal.acdb` carries the real topology;
+hakios TDM 0x9000 constants are NOT ginkgo speaker values. Next after a
+green 0978 CI: build a temp-boot `modem4-audio5.img` (modem4 + `adsp=1`),
+ask user before `fastboot boot`, then decode `logarea11.bin` and verify
+`ASM shared mem mapped` with no ADSP FATAL before attempting any graph
+start. Permanent `boot`/`userdata` remain untouched.
