@@ -1445,12 +1445,19 @@ now reports `APR state` instead of `SPF`.
 
 Verified patch with `git apply --check` + `git apply` on a synthetic
 before-tree and byte-compared the result to the edited source tree.
-CI retry loop `tmp/retry_ci_0977.sh 20` launched in background
-(shell `sh_27f049d47001YvhXwaX0DlpS6L`, log `tmp/ci0977-retry.log`).
-Next after green: download `xnu-kernel` to `xnu/out-0977`, build a
-temp-boot image with the modem4 cmdline plus `adsp=1` (and optionally
-`adsp_tone=10` only once AFE/ASM/ADM are implemented), verify, ask user
-before `fastboot boot`, then pull/decode the log and look for
-`apr_audio_svc`, `apr rx`, `APR ADSP audio state`, `apr versions`,
-`ADSP FATAL`, and the GLINK channel summary. Permanent `boot` and
-`userdata` remain untouched.
+CI retry loop `tmp/retry_ci_0977.sh 20` finished exit 0
+(log `tmp/ci0977-retry.log`): run `49806710587` (commit `f67b43c`)
+completed **success**. Downloaded `xnu-kernel` to `xnu/out-0977/`:
+`kernel.development.sweet` sha256
+`e04d1c312bba1a190161fb96d8bd1399a5107d63445cb4701a8314c691f26be1`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio4.img`
+(len 6537216, sha256
+`61413519bb9b5c19170e3468a26b7d4eae210fe33c06b244d3cda39479a5c2c7`)
+from 0977 kernel + `ginkgo-ts-gpu.adt` + modem4 cmdline plus `adsp=1`
+(no `adsp_tone`/codec path yet). Next: ask user to confirm `fastboot
+boot` (temporary, no flash), let it boot ~60s, reboot to OrangeFox, pull
+`/dev/block/by-name/userdata` logarea to `tmp/logarea10.bin`, decode with
+`python3 tools/sweet-log.py tmp/logarea10.bin tmp/audio4-log.txt 512`,
+and inspect for `apr_audio_svc`, `apr rx`, `APR ADSP audio state`,
+`apr versions`, `ADSP FATAL`, and GLINK channel summary. Permanent `boot`
+and `userdata` remain untouched.
