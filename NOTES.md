@@ -1566,3 +1566,16 @@ Next: ask user to confirm `fastboot boot` (temporary only), let it run
 `python3 tools/sweet-log.py tmp/logarea11.bin tmp/audio5-log.txt 512`, and
 check `ASM shared mem mapped` / `ASM map` status, `ADSP FATAL`, and GLINK.
 Permanent `boot` and `userdata` remain untouched.
+
+
+Temp-booted 0978 as `modem4-audio5` (user confirmed `fastboot boot` OKAY
+0.179s/0.195s). `tmp/logarea11.bin` -> `tmp/audio5-log.txt`: APR state 1
+again, versions reply present, no `ADSP FATAL`. The ASM map stage failed
+before sending anything: `TopazModem: smmu: audio identity (sid 41 mask f)
+CB5 SMR6: SMR 00000000 S2CR 00000005 SCTLR 000000e0 -> NOT as written`,
+then `ASM map: audio SMMU identity failed`; 60 s/120 s status
+`ASM map 1 handle 00000000`. WLAN identity (sid 80 mask 1, CB4 SMR5) was
+OK. So S2CR write took but SMR read back zero. Next: 0979 diagnostic with
+mask 0 (exact SID 0x41 is enough for one buffer) plus SMR-before/after
+reads; do not send ASM packet until identity reports OK. boot/userdata
+untouched.
