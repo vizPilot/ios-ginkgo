@@ -1622,3 +1622,27 @@ temporary `fastboot boot` of `ginkgo-v0gz-modem4-audio6.img` OKAY
   `spkr_1_sd_n` GPIO20, then try the AFE DTMF generator
   (`0x00010102`) before building a full ASM/ADM/ACDB graph. boot/userdata
   untouched; device back in OrangeFox.
+
+
+**0980 (2026-12-17): ginkgo speaker - MAX98927 amp + PRI MI2S AFE port.**
+The amplifier is the **MAX98927** (user-confirmed; vendor `audio_max98937.ko`,
+`maxim,max98927L/R`, DAI `max98927-aif1`). Real wiring from the ginkgo DTS
+source (`ginkgo-trinket-audio.dtsi`, fetched from the LineageOS sm6125 kernel
+tree): amp at **i2c 0x3a on qupv3_se1 (0x4a84000)**, reset **TLMM GPIO 27**,
+`mono_stereo_mode = 0`, `interleave_mode = 0`; it is the codec of the
+**PRI_MI2S_RX** backend; `dai_mi2s0` has RX lines 1 (SD0) and TX lines 2 (SD1,
+IV feedback); `qcom,msm-mi2s-master = <1 ...>`, so the MSM drives IBIT.
+PRI MI2S pins: SCK gpio113, WS gpio114, SD0 gpio115, SD1 gpio116,
+function `pri_mi2s`. Add `xnu/patches/0980-ginkgo-speaker-max98927-afe.patch`
+(two files): `bsd/dev/sweet_i2c1.c` gets 16-bit-register I2C helpers, and
+`iokit/Kernel/arm/TopazAudio.cpp` gets a gated speaker sequence that only
+runs after the ASM map succeeds: GPIO27 reset pulse (low 1 ms, high), read
+REV_ID 0x1FF, Linux max98927 init/DAI sequence (I2S slave, 24-bit stereo
+48 kHz, 48 BCLK/LRCLK), MI2S pin mux, AVS framework version query, MI2S
+IBIT clock 2.304 MHz, AFE port 0x1000 I2S config + start on APR service 4,
+amp enable (0x3A/0xFF), and a 300 ms quiet DTMF tone (gain 0x20).
+Verified: patch applies byte-for-byte to the 0979 tree, and
+`tools/xnu-cc.py` (ios-ginkgo path fix) compiled both files with 0/2
+failures. Next after green CI: build `modem4-audio7.img` (`adsp=1`),
+user-confirmed temp boot, decode `logarea13.bin`, and read the amp revision,
+AFE results and fwk service versions. boot/userdata untouched.

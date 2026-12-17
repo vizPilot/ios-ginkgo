@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0980: ginkgo speaker - MAX98927 amp + PRI MI2S AFE port
+
+The ginkgo DTS puts the MAX98927 speaker amp at i2c 0x3a on qupv3_se1
+(0x4a84000), reset on TLMM GPIO 27, as the codec of the PRI_MI2S_RX
+backend (RX SD0, TX SD1 for IV feedback, MSM provides the MI2S bit
+clock).  Add 16-bit-register I2C helpers, then once ASM shared memory is
+mapped: reset the amp, read the revision ID, run the Linux init/DAI
+sequence (I2S slave 24-bit stereo 48 kHz, 48 BCLK/LRCLK), mux the PRI
+MI2S pins (113..116), query the AVS framework service versions, set the
+MI2S bit clock to 2.304 MHz, configure AFE port 0x1000 and start it,
+enable the amp, and play a short quiet DTMF tone into the port.  Each
+stage only runs if the previous one succeeded; no ADM/ASM stream yet.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1552,6 +1552,257 @@
+ 	}
+ }
+ 
++/* ---------------------------------------------------------------- speaker: MAX98927 + AFE MI2S */
++
++/*
++ * Redmi Note 8 (ginkgo) speaker: the MAX98927 smart amp on PRI_MI2S (AFE
++ * port 0x1000), I2C SE1 at 0x4a84000 address 0x3a, reset on TLMM GPIO 27.
++ * Wiring from the ginkgo DTS (ginkgo-trinket-audio.dtsi): the amp is the
++ * codec of the PRI_MI2S_RX backend; dai_mi2s0 uses RX SD0 and TX SD1 (IV
++ * feedback); the MI2S bit clock is the MSM's (qcom,msm-mi2s-master = 1).
++ * Pins from the ginkgo pinctrl: SCK gpio113, WS gpio114, SD0 gpio115,
++ * SD1 gpio116, function pri_mi2s.  Register sequence from the Linux
++ * max98927 driver (soft reset, IV slots, DAI I2S slave 24-bit stereo
++ * 48 kHz, 48 BCLK/LRCLK).
++ */
++#define APR_SVC_AFE                         4
++#define AFE_PORT_CMD_DEVICE_START            0x000100E5u
++#define AFE_PORT_CMD_SET_PARAM_V2           0x000100EFu
++#define AFE_SVC_CMD_SET_PARAM               0x000100F3u
++#define AFE_MODULE_AUDIO_DEV_INTERFACE      0x0001020Cu
++#define AFE_PARAM_ID_I2S_CONFIG             0x0001020Du
++#define AFE_MODULE_CLOCK_SET               0x0001028Fu
++#define AFE_PARAM_ID_CLOCK_SET             0x00010290u
++#define AFE_PORTS_CMD_DTMF_CTL              0x00010102u
++#define AFE_PORT_PRI_MI2S_RX                0x1000u
++#define AFE_CLK_PRI_MI2S_IBIT                0x100u
++
++#define TLMM_PA             0x04000000ull
++#define TLMM_SIZE           0x00C00000u
++#define MAX98927_ADDR       0x3Au
++#define MAX98927_REV_ID     0x01FFu
++
++extern "C" int sweet_i2c1_init(void);
++extern "C" int sweet_i2c1_write16(uint8_t addr, uint16_t reg, uint8_t val);
++extern "C" int sweet_i2c1_read16(uint8_t addr, uint16_t reg, uint8_t *buf, unsigned len);
++
++static volatile uint8_t *tlmm;
++static int amp_rev = -1;
++static bool speaker_done;
++static uint32_t afe_last_status = 0xFFFFFFFFu;
++
++/* TLMM config for trinket: mux at bit 2, pull 0, drive 6, output enable 9; IO value bit 1 */
++static void
++tlmm_pin(unsigned n, uint32_t func, bool output, bool high)
++{
++	volatile uint32_t *cfg = (volatile uint32_t *)(tlmm + 0x1000u * n);
++	volatile uint32_t *io = (volatile uint32_t *)(tlmm + 0x1000u * n + 4);
++
++	if (tlmm == NULL) {
++		return;
++	}
++	*cfg = (func << 2) | (3u << 6) | (output ? (1u << 9) : 0u);
++	mb();
++	*io = high ? 2u : 0u;
++	mb();
++}
++
++static bool
++max98927_wr(uint16_t reg, uint8_t val)
++{
++	int err = sweet_i2c1_write16(MAX98927_ADDR, reg, val);
++	if (err) {
++		LOG("t=%u.%03u amp: write %04x=%02x failed %d", T, reg, val, err);
++	}
++	return err == 0;
++}
++
++static bool
++max98927_rd(uint16_t reg, uint8_t *val)
++{
++	return sweet_i2c1_read16(MAX98927_ADDR, reg, val, 1) == 0;
++}
++
++/* An AFPR/AVS parameter in the packet (no shared memory), as q6afe sends it. */
++static bool
++afe_param(uint32_t opcode, uint16_t port, uint32_t module, uint32_t param, const void *data, uint16_t size)
++{
++	struct {
++		uint16_t port_id, payload_size;
++		uint32_t addr_lsw, addr_msw, map_handle;
++		uint32_t module_id, param_id;
++		uint16_t param_size, reserved;
++	} __attribute__((packed)) req;
++	uint8_t pkt[sizeof(req) + 32];
++	struct apr_answer a;
++
++	if (size > 32) {
++		return false;
++	}
++	bzero(&req, sizeof(req));
++	req.port_id = port;
++	req.payload_size = (uint16_t)(12 + size);
++	req.module_id = module;
++	req.param_id = param;
++	req.param_size = size;
++	memcpy(pkt, &req, sizeof(req));
++	memcpy(pkt + sizeof(req), data, size);
++	if (!apr_call(APR_SVC_AFE, 0, opcode, pkt, sizeof(req) + size, 1000, &a)) {
++		return false;
++	}
++	if (a.opcode == APR_BASIC_RSP_RESULT && a.length >= 8) {
++		afe_last_status = a.words[1];
++		LOG("t=%u.%03u afe %08x: result %u", T, opcode, a.words[1]);
++		return a.words[0] == opcode && a.words[1] == 0;
++	}
++	LOG("t=%u.%03u afe %08x: rsp %08x len %u: %08x %08x", T, opcode, a.opcode, a.length, a.words[0], a.words[1]);
++	return false;
++}
++
++static void
++apr_fwk_versions(void)
++{
++	struct apr_answer a;
++
++	if (!apr_call(APR_SVC_ADSP_CORE, 0, 0x0001292Cu, NULL, 0, 1000, &a)) {
++		return;
++	}
++	if (a.opcode == APR_BASIC_RSP_RESULT) {
++		LOG("t=%u.%03u fwk version: result %u", T, a.words[1]);
++		return;
++	}
++	LOG("t=%u.%03u fwk version: opcode %08x %u B: build %u.%u.%u.%u services %u", T, a.opcode, a.length,
++	    a.words[0], a.words[1], a.words[2], a.words[3], a.words[4]);
++	for (unsigned i = 0; i < a.words[4] && 5 + i * 3 + 2 < a.length / 4 && i < 12; i++) {
++		LOG("t=%u.%03u fwk svc %u: api %08x branch %08x", T, a.words[5 + i * 3],
++		    a.words[6 + i * 3], a.words[7 + i * 3]);
++	}
++}
++
++static bool
++max98927_probe(void)
++{
++	static const struct {
++		uint16_t reg;
++		uint8_t val;
++	} init[] = {
++		{ 0x0100, 0x01 },                       /* soft reset */
++		{ 0x001C, 0xFF }, { 0x001D, 0xFF },
++		{ 0x0025, 0x80 }, { 0x0026, 0x01 },
++		{ 0x0036, 0x38 }, { 0x003C, 0x05 },     /* +13 dB, speaker gain */
++		{ 0x0037, 0x03 }, { 0x003F, 0xF7 },
++		{ 0x0040, 0x1C }, { 0x0042, 0x3E },     /* boost */
++		{ 0x0043, 0x04 }, { 0x0044, 0x00 }, { 0x0045, 0x24 },
++		{ 0x007F, 0x06 },
++		{ 0x0082, 0x08 }, { 0x0086, 0x01 }, { 0x0087, 0x10 },
++		{ 0x001E, 0x10 },                       /* IV slots: I1, V0 */
++		{ 0x001C, 0xFE }, { 0x001A, 0x01 },
++		{ 0x001C, 0xEE }, { 0x001A, 0x11 },
++		{ 0x0021, 0x00 },                       /* DAI clock: I2S slave */
++		{ 0x0018, 0x03 },                       /* PCM RX CH0+CH1 */
++		{ 0x003B, 0x00 }, { 0x0035, 0x00 },
++		{ 0x0020, 0x80 },                       /* 24-bit samples, I2S */
++		{ 0x0023, 0x08 }, { 0x0024, 0x88 },     /* 48 kHz, IV 48 kHz */
++		{ 0x0022, 0x23 },                       /* 48 BCLK per LRCLK */
++	};
++	uint8_t v = 0;
++
++	for (unsigned i = 0; i < 4 && !max98927_rd(MAX98927_REV_ID, &v); i++) {
++		IOSleep(10);
++	}
++	if (v == 0x00 || v == 0xFF || v == 0x7F) {
++		LOG("t=%u.%03u amp: no revision at 0x%02x (read %02x)", T, MAX98927_ADDR, v);
++		return false;
++	}
++	amp_rev = v;
++	LOG("t=%u.%03u amp: MAX98927 revision %02x at i2c 0x%02x", T, v, MAX98927_ADDR);
++	for (unsigned i = 0; i < sizeof(init) / sizeof(init[0]); i++) {
++		if (!max98927_wr(init[i].reg, init[i].val)) {
++			return false;
++		}
++	}
++	if (max98927_rd(0x0020, &v) && max98927_rd(0x0022, &v)) {
++		LOG("t=%u.%03u amp: configured (mode %02x)", T, v);
++	}
++	return true;
++}
++
++static void
++apr_speaker_once(void)
++{
++	static const struct {
++		uint32_t minor_version;
++		uint16_t bit_width, channel_mode, mono_stereo, ws_src;
++		uint32_t sample_rate;
++		uint16_t data_format, reserved;
++	} __attribute__((packed)) i2s = { 1, 24, 1, 1, 1, 48000, 0, 0 };
++	struct {
++		uint32_t version, id, hz;
++		uint16_t attri, root;
++		uint32_t enable;
++	} __attribute__((packed)) clk = { 1, AFE_CLK_PRI_MI2S_IBIT, 2304000u, 1, 0, 1 };
++	struct {
++		int64_t duration_ms;
++		uint16_t high, low, gain, num_ports, port_id, reserved;
++	} __attribute__((packed)) tone = { 300, 1209, 697, 0x20, 1, AFE_PORT_PRI_MI2S_RX, 0 };
++	uint16_t start[2] = { AFE_PORT_PRI_MI2S_RX, 0 };
++	struct apr_answer a;
++
++	if (speaker_done || !asm_map_done || asm_map_status != 0) {
++		return;
++	}
++	speaker_done = true;
++	tlmm = (volatile uint8_t *)ml_io_map(TLMM_PA, TLMM_SIZE);
++	if (tlmm == NULL) {
++		LOG("t=%u.%03u speaker: TLMM map failed", T);
++		return;
++	}
++	if (sweet_i2c1_init() != 0) {
++		LOG("t=%u.%03u speaker: i2c1 not ready", T);
++		return;
++	}
++	/* MAX98927 reset: GPIO 27 low 1 ms, then high (vendor max98927_i2c_probe) */
++	tlmm_pin(27, 0, true, false);
++	IOSleep(1);
++	tlmm_pin(27, 0, true, true);
++	IOSleep(2);
++	if (!max98927_probe()) {
++		return;
++	}
++	/* PRI MI2S pins (ginkgo pinctrl: function pri_mi2s) */
++	tlmm_pin(113, 1, true, true);           /* SCK */
++	tlmm_pin(114, 1, true, true);           /* WS */
++	tlmm_pin(115, 1, false, false);         /* SD0, input-enable as stock */
++	tlmm_pin(116, 1, true, true);           /* SD1 */
++	apr_fwk_versions();
++	if (!afe_param(AFE_SVC_CMD_SET_PARAM, 0, AFE_MODULE_CLOCK_SET, AFE_PARAM_ID_CLOCK_SET, &clk, sizeof(clk))) {
++		return;
++	}
++	LOG("t=%u.%03u speaker: MI2S bit clock 2304000 Hz on", T);
++	if (!afe_param(AFE_PORT_CMD_SET_PARAM_V2, AFE_PORT_PRI_MI2S_RX, AFE_MODULE_AUDIO_DEV_INTERFACE,
++	    AFE_PARAM_ID_I2S_CONFIG, &i2s, sizeof(i2s))) {
++		return;
++	}
++	LOG("t=%u.%03u speaker: PRI MI2S RX 24-bit stereo 48 kHz configured", T);
++	if (!apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, start, sizeof(start), 1000, &a)) {
++		return;
++	}
++	if (a.opcode == APR_BASIC_RSP_RESULT && a.length >= 8) {
++		afe_last_status = a.words[1];
++		LOG("t=%u.%03u afe %08x: result %u", T, AFE_PORT_CMD_DEVICE_START, a.words[1]);
++		if (a.words[1] != 0) {
++			return;
++		}
++	}
++	LOG("t=%u.%03u speaker: PRI MI2S RX port started", T);
++	/* amp on, then a short quiet DTMF tone into the port */
++	if (!max98927_wr(0x003A, 0x01) || !max98927_wr(0x00FF, 0x01)) {
++		return;
++	}
++	LOG("t=%u.%03u speaker: amp enabled", T);
++	(void)afe_param(AFE_PORTS_CMD_DTMF_CTL, 0, 0, 0, &tone, sizeof(tone));
++}
++
+ /* ---------------------------------------------------------------- codec (WCD937x AUX + sia8159) */
+ 
+ #define LPASS_PA            0x0A600000ull       /* RX/TX/VA macros, SoundWire masters, LPI TLMM, CGCRs */
+@@ -2169,6 +2420,7 @@
+ 		qrtr_poll();
+ 		apr_poll();
+ 		apr_asm_map_once();
++		apr_speaker_once();
+ 		if (*adsp_state & 1) {
+ 			LOG("t=%u.%03u *** ADSP FATAL (slave-kernel %08x) ***", T, *adsp_state);
+ 			crash_reason();
+
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -187,6 +187,38 @@
+ 	return err;
+ }
+ 
++/* 16-bit register address (the MAX98927 speaker amp at 0x3a): reg hi, lo, value. */
++int
++sweet_i2c1_write16(uint8_t addr, uint16_t reg, uint8_t val)
++{
++	uint8_t tx[3] = { (uint8_t)(reg >> 8), (uint8_t)reg, val };
++
++	if (!i2c1_ready) {
++		return ENXIO;
++	}
++	lck_mtx_lock(&sweet_i2c1_lock);
++	int err = i2c1_msg(addr, tx, 3, NULL, 0, false);
++	lck_mtx_unlock(&sweet_i2c1_lock);
++	return err;
++}
++
++int
++sweet_i2c1_read16(uint8_t addr, uint16_t reg, uint8_t *buf, unsigned len)
++{
++	uint8_t tx[2] = { (uint8_t)(reg >> 8), (uint8_t)reg };
++
++	if (!i2c1_ready || len == 0 || len > 64) {
++		return ENXIO;
++	}
++	lck_mtx_lock(&sweet_i2c1_lock);
++	int err = i2c1_msg(addr, tx, 2, NULL, 0, true);
++	if (!err) {
++		err = i2c1_msg(addr, NULL, 0, buf, len, false);
++	}
++	lck_mtx_unlock(&sweet_i2c1_lock);
++	return err;
++}
++
+ int
+ sweet_i2c1_init(void)
+ {
