@@ -1476,3 +1476,32 @@ determine speaker path (TDM/WSA/internal PA vs external amp GPIO120 reset)
 before sending AFE/ASM/ADM config. Add conservative logs for each APR
 command and keep `adsp_tone` off until graph start is proven safe.
 Permanent `boot`/`userdata` still untouched.
+
+
+Research after the 0977 boot (read-only, no code changes yet):
+- `tmp/real0971/xnu/iokit/Kernel/arm/TopazAudio.cpp` has NO AFE/ASM/ADM
+  code at all (only the 0977 APR core probe; grep AFE|ASM|ADM finds only a
+  comment). The intended implementation reference is
+  `tmp/reference/hakios-sound.c`: APR svc AFE=4 / ASM=7 / ADM=8; core
+  domains ADSP=4, APPS=5. Minimal tone order: AFE service CLOCK_SET
+  (0x000100F3, module 0x0001028F/param 0x00010290) -> group TDM config
+  (0x00010254/0x0001029E) -> group enable (0x00010256) -> port TDM config
+  (0x000100EF, 0x0001020C/0x0001029D) -> port slot map (0x0001028A/
+  0x00010297) -> AFE port start (0x000100E5) -> ASM shared mem map
+  (0x00010D92/93) -> ADM device open v5 (0x00010326/29, gives copp) ->
+  ASM stream open write v3 (0x00010DB3) -> ADM matrix map (0x00010325) ->
+  ASM media fmt (0x00010D98) -> ASM run (0x00010DAA) -> ASM write v2
+  (0x00010DAB) with WRITE_DONE event 0x00010D99. Hakios uses TDM RX_0
+  port 0x9000 / group 0x9100 and 48 kHz / 32-bit slots; that is NOT yet
+  confirmed for ginkgo (vendor XML points at SLIMBUS/PRIM_MI2S/CDC DMA).
+- Ginkgo DT (`tmp/stock-ginkgo.dts`): audio-ion `iommus=<0x62 0x41 0x00>`,
+  `qcom,smmu-sid-mask=<0x00 0x0f>`; bolero macros RX 0a440000, TX
+  0a460000, WSA 0a480000; WCD937x reset GPIO 120; spkr sd GPIO 91; no
+  topaz SIA8159 I2C 0x2b node. The old topaz LPASS 0a600000 / GPIO92 /
+  SMMU SID 0x1C1 constants must not be reused. ADSP carveout DT says
+  0x55300000 + 0x1e00000.
+- Do not guess AFE port ids. Next decision depends on confirming the
+  ginkgo speaker backend/port from vendor XML (investigation in progress).
+  Safest next stage after confirmation: SMMU + ASM shared-mem map only
+  (no port start/tone), then AFE/ADM/ASM graph one command at a time with
+  basic-rsp checks and abort on any nonzero status or ADSP FATAL.
