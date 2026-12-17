@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0982: ginkgo speaker - SE1 pin mux, bus check, i2c checkpoints
+
+The 0981 boot did not panic but the bring-up thread stopped silently right
+after "speaker: stage 7" and no 60 s/120 s status lines followed: it was
+blocked in the I2C part.  sweet_i2c1_init muxes GPIO4/5 at the topaz TLMM
+WEST base 0x500000, which is not ginkgo's TLMM (0x400000), so mux them at
+the right address first.  Then read the fsa4480 at 0x43 on the same SE1 as
+a bus check, log the MAX98927 revision read error per attempt (2 attempts
+instead of 4), and add checkpoints around the reset and the ID read so the
+flushed log always shows the last completed step.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1585,6 +1585,7 @@
+ extern "C" int sweet_i2c1_init(void);
+ extern "C" int sweet_i2c1_write16(uint8_t addr, uint16_t reg, uint8_t val);
+ extern "C" int sweet_i2c1_read16(uint8_t addr, uint16_t reg, uint8_t *buf, unsigned len);
++extern "C" int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
+ 
+ static volatile uint8_t *tlmm;
+ static int amp_rev = -1, speaker_stage = 7;
+@@ -1712,11 +1713,17 @@
+ 		{ 0x0022, 0x23 },                       /* 48 BCLK per LRCLK */
+ 	};
+ 	uint8_t v = 0;
++	int err = -1;
+ 
+-	for (unsigned i = 0; i < 4 && !max98927_rd(MAX98927_REV_ID, &v); i++) {
++	for (unsigned i = 0; i < 2; i++) {
++		err = sweet_i2c1_read16(MAX98927_ADDR, MAX98927_REV_ID, &v, 1);
++		LOG("t=%u.%03u speaker: amp id try %u: err %d val %02x", T, i, err, v);
++		if (err == 0) {
++			break;
++		}
+ 		IOSleep(10);
+ 	}
+-	if (v == 0x00 || v == 0xFF || v == 0x7F) {
++	if (err != 0 || v == 0x00 || v == 0xFF || v == 0x7F) {
+ 		LOG("t=%u.%03u amp: no revision at 0x%02x (read %02x)", T, MAX98927_ADDR, v);
+ 		return false;
+ 	}
+@@ -1774,15 +1781,31 @@
+ 		LOG("t=%u.%03u speaker: TLMM map failed", T);
+ 		return;
+ 	}
++	LOG("t=%u.%03u speaker: tlmm mapped", T);
++	/*
++	 * SE1 pins GPIO4/5: sweet_i2c1_init muxes them at the topaz TLMM WEST
++	 * base 0x500000, but ginkgo's TLMM is 0x400000, so the bus may never
++	 * have been connected.  Function qup01 is index 1, 2 mA, no pull.
++	 */
++	tlmm_pin(4, 1, false, false);
++	tlmm_pin(5, 1, false, false);
+ 	if (sweet_i2c1_init() != 0) {
+ 		LOG("t=%u.%03u speaker: i2c1 not ready", T);
+ 		return;
+ 	}
++	/* Bus check: the fsa4480 usb switch is on the same SE1 at 0x43. */
++	{
++		uint8_t v = 0;
++		int err = sweet_i2c1_read(0x43, 0x00, &v, 1);
++		LOG("t=%u.%03u speaker: fsa4480 read: err %d val %02x", T, err, v);
++	}
+ 	/* MAX98927 reset: GPIO 27 low 1 ms, then high (vendor max98927_i2c_probe) */
++	LOG("t=%u.%03u speaker: amp reset low", T);
+ 	tlmm_pin(27, 0, true, false);
+ 	IOSleep(1);
+ 	tlmm_pin(27, 0, true, true);
+ 	IOSleep(2);
++	LOG("t=%u.%03u speaker: amp reset released", T);
+ 	if (speaker_stage < 2) {
+ 		return;
+ 	}

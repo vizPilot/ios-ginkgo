@@ -1687,3 +1687,19 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio8.img`
 with `tmp/build_0981audio.py` (modem4 + `adsp=1`, default `spk=7`). If it
 panics again, rebuild the same kernel locally with `spk=1..6` in the
 cmdline to bisect (no new CI needed). boot/userdata untouched.
+
+
+**0981 boot (2026-12-17): no panic, no sound, bring-up thread blocked in
+I2C.** audio8 (sha256 `95ba1877...`) booted; `tmp/logarea14.bin` ->
+`tmp/audio8-log.txt` (flush #23) ends the TopazAudio lines at
+`t=0.553 speaker: stage 7` and shows no 60 s/120 s status lines, so the
+thread never returned from the speaker stage - it blocked in the I2C part,
+silently (no revision/no-error line). System otherwise booted fine.
+Suspicion: `sweet_i2c1_init` muxes GPIO4/5 at the topaz TLMM WEST base
+`0x500000`, but ginkgo's TLMM is `0x400000`, so SE1 may never be
+connected. Added `xnu/patches/0982-ginkgo-speaker-i2c-mux.patch`: mux
+GPIO4/5 as qup01 at the correct TLMM, read the fsa4480 at 0x43 on the same
+bus as a bus check, log each MAX98927 ID attempt error (2 attempts), and
+add checkpoints around reset/ID so the flushed log shows the last
+completed step. Verified: applies byte-for-byte on the 0981 tree,
+compiles 0/1.
