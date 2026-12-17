@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0983: ginkgo speaker - instrumented SE1 diagnosis, AFE decoupled
+
+The 0982 boot stopped after "speaker: tlmm mapped": the thread hung inside
+the SE1 I2C access before the fsa4480 check returned.  Add
+sweet_i2c1_diag(): print the SE1 status/irq/ctrl/rx/tx registers, take the
+shared lock with try-lock only (never block forever), and run one verbose
+address probe with per-phase prints, so the flushed log shows whether the
+lock is held elsewhere, the SE is stuck, or a register access hangs the
+CPU.  The speaker sequence now also decouples the AFE test from the amp:
+MI2S pin mux, framework versions, bit clock, port config/start still run
+if the amp is missing, and the amp enable + DTMF tone only run when the
+amp answered.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1586,6 +1586,7 @@
+ extern "C" int sweet_i2c1_write16(uint8_t addr, uint16_t reg, uint8_t val);
+ extern "C" int sweet_i2c1_read16(uint8_t addr, uint16_t reg, uint8_t *buf, unsigned len);
+ extern "C" int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
++extern "C" int sweet_i2c1_diag(void);
+ 
+ static volatile uint8_t *tlmm;
+ static int amp_rev = -1, speaker_stage = 7;
+@@ -1763,6 +1764,8 @@
+ 	} __attribute__((packed)) tone = { 300, 1209, 697, 0x20, 1, AFE_PORT_PRI_MI2S_RX, 0 };
+ 	uint16_t start[2] = { AFE_PORT_PRI_MI2S_RX, 0 };
+ 	struct apr_answer a;
++	bool amp_ok = false;
++	int diag;
+ 
+ 	if (speaker_done || !asm_map_done || asm_map_status != 0) {
+ 		return;
+@@ -1784,38 +1787,31 @@
+ 	LOG("t=%u.%03u speaker: tlmm mapped", T);
+ 	/*
+ 	 * SE1 pins GPIO4/5: sweet_i2c1_init muxes them at the topaz TLMM WEST
+-	 * base 0x500000, but ginkgo's TLMM is 0x400000, so the bus may never
+-	 * have been connected.  Function qup01 is index 1, 2 mA, no pull.
++	 * base 0x500000, but ginkgo's TLMM is 0x400000.  qup01 is index 1.
+ 	 */
+ 	tlmm_pin(4, 1, false, false);
+ 	tlmm_pin(5, 1, false, false);
++	LOG("t=%u.%03u speaker: pins readback %08x %08x %08x", T,
++	    *(volatile uint32_t *)(tlmm + 0x4000), *(volatile uint32_t *)(tlmm + 0x5000),
++	    *(volatile uint32_t *)(tlmm + 0x1B000));
+ 	if (sweet_i2c1_init() != 0) {
+ 		LOG("t=%u.%03u speaker: i2c1 not ready", T);
+ 		return;
+ 	}
+-	/* Bus check: the fsa4480 usb switch is on the same SE1 at 0x43. */
+-	{
+-		uint8_t v = 0;
+-		int err = sweet_i2c1_read(0x43, 0x00, &v, 1);
+-		LOG("t=%u.%03u speaker: fsa4480 read: err %d val %02x", T, err, v);
+-	}
+-	/* MAX98927 reset: GPIO 27 low 1 ms, then high (vendor max98927_i2c_probe) */
+-	LOG("t=%u.%03u speaker: amp reset low", T);
+-	tlmm_pin(27, 0, true, false);
+-	IOSleep(1);
+-	tlmm_pin(27, 0, true, true);
+-	IOSleep(2);
+-	LOG("t=%u.%03u speaker: amp reset released", T);
+-	if (speaker_stage < 2) {
+-		return;
+-	}
+-	if (!max98927_probe()) {
+-		return;
++	diag = sweet_i2c1_diag();
++	LOG("t=%u.%03u speaker: i2c diag %d", T, diag);
++	if (diag == 0 && speaker_stage >= 2) {
++		LOG("t=%u.%03u speaker: amp reset low", T);
++		tlmm_pin(27, 0, true, false);
++		IOSleep(1);
++		tlmm_pin(27, 0, true, true);
++		IOSleep(2);
++		LOG("t=%u.%03u speaker: amp reset released", T);
++		amp_ok = max98927_probe();
+ 	}
+ 	if (speaker_stage < 4) {
+ 		return;
+ 	}
+-	/* PRI MI2S pins (ginkgo pinctrl: function pri_mi2s) */
+ 	tlmm_pin(113, 1, true, true);           /* SCK */
+ 	tlmm_pin(114, 1, true, true);           /* WS */
+ 	tlmm_pin(115, 1, false, false);         /* SD0, input-enable as stock */
+@@ -1837,13 +1833,16 @@
+ 		return;
+ 	}
+ 	if (a.opcode == APR_BASIC_RSP_RESULT && a.length >= 8) {
+-		afe_last_status = a.words[1];
+ 		LOG("t=%u.%03u afe %08x: result %u", T, AFE_PORT_CMD_DEVICE_START, a.words[1]);
+ 		if (a.words[1] != 0) {
+ 			return;
+ 		}
+ 	}
+ 	LOG("t=%u.%03u speaker: PRI MI2S RX port started", T);
++	if (!amp_ok) {
++		LOG("t=%u.%03u speaker: no amp, tone skipped", T);
++		return;
++	}
+ 	if (speaker_stage < 6) {
+ 		return;
+ 	}
+
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -102,19 +102,33 @@
+ }
+ 
+ /* One message: write nt (<= 3) bytes or read nr (<= 64) bytes. */
++int sweet_i2c1_verbose;
++
+ static int
+ i2c1_msg(uint8_t addr, const uint8_t *tx, unsigned nt, uint8_t *rx, unsigned nr, bool stretch)
+ {
+ 	unsigned sent = 0, got = 0;
++	if (sweet_i2c1_verbose) {
++		printf("SWEET I2C1 msg: addr %02x nt %u nr %u status %08x\n", addr, nt, nr, rd(i2c1_se, SE_STATUS));
++	}
+ 	if (!wait_clear(i2c1_se, SE_STATUS, 1u)) {
++		if (sweet_i2c1_verbose) {
++			printf("SWEET I2C1 msg: still busy, status %08x\n", rd(i2c1_se, SE_STATUS));
++		}
+ 		return EBUSY;
+ 	}
+ 	wr(i2c1_se, SE_IRQ_CLR, 0xffffffffu);
+ 	wr(i2c1_se, SE_TX_WM, nt ? 1u : 0u);
+ 	wr(i2c1_se, nr ? SE_RX_LEN : SE_TX_LEN, nr ? nr : nt);
+ 	wr(i2c1_se, SE_CMD, ((nr ? 2u : 1u) << 27) | ((uint32_t)addr << 9) | (stretch ? 4u : 0u));
++	if (sweet_i2c1_verbose) {
++		printf("SWEET I2C1 msg: cmd sent, irq %08x status %08x\n", rd(i2c1_se, SE_IRQ), rd(i2c1_se, SE_STATUS));
++	}
+ 	for (unsigned i = 0; i < 20000; ++i) {
+ 		uint32_t irq = rd(i2c1_se, SE_IRQ);
++		if (sweet_i2c1_verbose && (i % 2000) == 0) {
++			printf("SWEET I2C1 msg: i %u irq %08x status %08x\n", i, irq, rd(i2c1_se, SE_STATUS));
++		}
+ 		if (irq & SE_ERRORS) {
+ 			int err = (irq & SE_NACK) ? ENXIO : EIO;
+ 			for (unsigned j = 0; j < 2000 && !(irq & SE_DONE); ++j) {
+@@ -218,6 +232,34 @@
+ 	lck_mtx_unlock(&sweet_i2c1_lock);
+ 	return err;
+ }
++
++/* Bus diagnosis without ever blocking on the shared lock: registers first,
++ * then a try-lock address probe with verbose transfer prints. */
++int
++sweet_i2c1_diag(void)
++{
++	uint8_t reg = 0;
++	int err;
++
++	if (!i2c1_ready) {
++		printf("SWEET I2C1 diag: not ready\n");
++		return ENXIO;
++	}
++	printf("SWEET I2C1 diag: status %08x irq %08x ctrl %08x rx %08x tx %08x\n",
++	    rd(i2c1_se, SE_STATUS), rd(i2c1_se, SE_IRQ), rd(i2c1_se, SE_CTRL),
++	    rd(i2c1_se, SE_RX_COUNT), rd(i2c1_se, SE_TX_COUNT));
++	if (!lck_mtx_try_lock(&sweet_i2c1_lock)) {
++		printf("SWEET I2C1 diag: lock busy (held elsewhere)\n");
++		return EBUSY;
++	}
++	printf("SWEET I2C1 diag: lock ok, probe 0x43\n");
++	sweet_i2c1_verbose = 1;
++	err = i2c1_msg(0x43, &reg, 1, NULL, 0, true);
++	sweet_i2c1_verbose = 0;
++	printf("SWEET I2C1 diag: probe err %d\n", err);
++	lck_mtx_unlock(&sweet_i2c1_lock);
++	return err;
++}
+ 
+ int
+ sweet_i2c1_init(void)

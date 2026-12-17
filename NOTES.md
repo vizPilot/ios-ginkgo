@@ -1714,3 +1714,18 @@ with `tmp/build_0982audio.py` (modem4 + `adsp=1`, `spk=7`). The log of
 this boot will show the SE1 pin mux fix, the fsa4480 bus check and the
 MAX98927 ID error, so the next step is decided from its checkpoints.
 boot/userdata untouched.
+
+
+**0982 boot (2026-12-17): still hung in SE1, now localized.** audio9
+(sha256 `f111bde5...`) booted; `tmp/logarea15.bin` -> `tmp/audio9-log.txt`
+ends the TopazAudio lines at `t=0.553 speaker: tlmm mapped` - the
+fsa4480 read checkpoint never printed, no 60 s/120 s status, system
+otherwise booted. `SWEET I2C1: SE1 ready` had printed earlier, so the
+controller was initialized, but the transfer (or the shared lock held by
+the battery driver) never returned. Added
+`xnu/patches/0983-ginkgo-speaker-i2c-diag.patch`: `sweet_i2c1_diag()`
+dumps SE1 status/irq/ctrl/rx/tx, uses `lck_mtx_try_lock` (never blocks
+forever) and runs one verbose 0x43 probe with per-phase prints; the
+speaker sequence now runs the AFE part even if the amp is missing, and
+the amp enable + tone only if the amp answered. Verified: applies
+byte-for-byte, compiles 0/2.
