@@ -1527,3 +1527,29 @@ green 0978 CI: build a temp-boot `modem4-audio5.img` (modem4 + `adsp=1`),
 ask user before `fastboot boot`, then decode `logarea11.bin` and verify
 `ASM shared mem mapped` with no ADSP FATAL before attempting any graph
 start. Permanent `boot`/`userdata` remain untouched.
+
+
+Speaker-path research added while 0978 CI was pending:
+- ginkgo stock `speaker` usecase routes to `PRI_MI2S_RX` (AFE port
+  0x1000); `audio_platform_info_intcodec.xml` says `SND_DEVICE_OUT_SPEAKER`
+  = 24-bit, `interface="PRI_MI2S_RX"`, mono/thermal parameters, and
+  ACDB id 10011. Real topology/calibration lives in
+  `/vendor/etc/acdbdata/IDP/IDP_Speaker_cal.acdb`; a hand-built graph is
+  not stock-equivalent unless it reproduces that topology.
+- WSA/speaker-protected is disabled (`vendor.audio.feature.wsa.enable=false`,
+  `spkr_prot.enable=false`, `external_speaker_tfa.enable=false`). DT has
+  `spkr_1_sd_n` on GPIO20 (active-high output) and WCD937x reset GPIO120.
+- Qualcomm `apr_audio-v2.h` (fetched to `tmp/apr_audio-v2.h`) gives the
+  ginkgo-relevant constants: `AFE_PORT_ID_PRIMARY_MI2S_RX 0x1000`,
+  `Q6AFE_LPASS_CLK_ID_PRI_MI2S_IBIT 0x100`, `AFE_MODULE_AUDIO_DEV_INTERFACE
+  0x0001020C`, `AFE_PARAM_ID_I2S_CONFIG 0x0001020D`, and an AFE DTMF
+  generator `AFE_PORTS_CMD_DTMF_CTL 0x00010102` with payload
+  `{s64 duration_ms (-1 = continuous), u16 high, u16 low, u16 gain,
+  u16 num_ports, u16 port_id, u16 reserved}`. Linux usage confirmed in
+  `tmp/q6afe.c` (`afe_dtmf_generation()` sets src/dst port 0). This may
+  allow a tone without ASM/ADM after AFE port config/start, but the
+  speaker amp/codec still needs its own enable/init.
+- I2S config payload (`struct afe_param_id_i2s_cfg`): version 1,
+  bit_width 24, channel_mode 1 (SD0), mono_stereo 0 (mono), ws_src 1
+  (internal), sample_rate 48000, data_format 0. AFE port-set wrapper is
+  `u16 port,u16 payload_size,u32[3]=0; u32 module,param,size,reserved`.
