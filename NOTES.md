@@ -1591,3 +1591,14 @@ against the 0978 source and a local syntax-only compile (0/1 failures).
 Next after green CI: temp-boot `modem4-audio6.img` (`adsp=1`), decode
 `logarea12.bin`, and read the SMMU before/after dumps to choose either a
 different SMR slot/mask or a direct SMR write fix.
+
+
+0979 CI: run `50072993423` (commit `c9ae585`) success. Kernel
+`xnu/out-0979/kernel.development.sweet` sha256
+`cd1388e217dfefa665e584a918b24552d586f8d585a86914a9950208e9063ae9`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio6.img`
+(len 6537216, sha256 `70afb975628244697b92ed216a99c3c76608481bea2a7e009ee3a5e6e1ae40e9`)
+via `tmp/build_0979audio.py` (modem4 + `adsp=1`). Next: user-confirmed
+`fastboot boot`, ~60 s, reboot to OrangeFox, pull `logarea12.bin`, decode,
+and read `SMMU before/after` plus `smmu: audio identity` / `ASM map`.
+boot/userdata untouched.
