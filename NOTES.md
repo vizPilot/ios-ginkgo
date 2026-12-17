@@ -1602,3 +1602,23 @@ via `tmp/build_0979audio.py` (modem4 + `adsp=1`). Next: user-confirmed
 `fastboot boot`, ~60 s, reboot to OrangeFox, pull `logarea12.bin`, decode,
 and read `SMMU before/after` plus `smmu: audio identity` / `ASM map`.
 boot/userdata untouched.
+
+
+**0979 boot result (2026-12-17): ASM shared-memory map WORKS.** User-confirmed
+temporary `fastboot boot` of `ginkgo-v0gz-modem4-audio6.img` OKAY
+0.149s/0.194s, no flash. `tmp/logarea12.bin` -> `tmp/audio6-log.txt`:
+- `t=0.550 SMMU before: SMR5 80010080 SMR6 00000000 SMR7 00000000 S2CR6 000200ff`
+- `smmu: audio identity (sid 41 mask 0) CB5 SMR6: SMR 80000041 S2CR 00000005 SCTLR 000000e0 -> OK`
+- `t=0.552 SMMU after:  SMR5 80010080 SMR6 80000041 SMR7 00000000 S2CR6 00000005`
+- `t=0.554 apr rx: ... token 4 opcode 00010d93 4 B: b09640d8 ...`
+- `*** ASM shared mem mapped: handle b09640d8 (sid 41 mask 0, pa 17c006000) ***`
+- 60 s/120 s status: `APR state 1 (2 asks, rx 4 tx 4), ASM map 0 handle b09640d8`
+- No `ADSP FATAL`. Conclusion: the 0978 failure was only the SMR mask
+  bits (mask f requires EXID handling); exact SID 0x41/mask 0 writes SMR
+  cleanly and the DSP accepts the ASM map. APR/SMMU/DSP control path is
+  now proven end to end. Speaker is still silent because no AFE port,
+  codec/amp init, or stream has been started. Next: configure AFE
+  `PRI_MI2S_RX` (0x1000) 24-bit/48 kHz, enable WCD937x reset GPIO120 and
+  `spkr_1_sd_n` GPIO20, then try the AFE DTMF generator
+  (`0x00010102`) before building a full ASM/ADM/ACDB graph. boot/userdata
+  untouched; device back in OrangeFox.
