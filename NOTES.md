@@ -2148,3 +2148,17 @@ COPP 1 and 2, 405504 frames total, 0 dropped. The chain HAL plug-in ->
 /dev/redwood-audio (cdev alias) -> ring -> ASM/ADM -> PRI MI2S AFE port
 0x1000 -> MAX98937 works. Note: the boot must still carry `adsp=1`
 (current temp images do; the permanent boot cmdline may need it too).
+
+
+**Permanent boot flashed (2026-12-18): audio survives a normal boot.**
+The boot partition on the device did NOT match the old
+`ginkgo-v0gz-modem4.img` (sha 1927367a... vs 510ecf9a...), so the real
+backup is `tmp/boot-backup.bin` (64 MiB, dumped from `/dev/block/by-name/
+boot` in recovery). Flashed `shim/out/ginkgo-v0gz-modem4-audio21.img`
+(kernel 0994, cmdline modem=1 wifi=1 adsp=1 sweet settings) with
+`fastboot flash boot` (OKAY) and rebooted. The user heard sounds on the
+normal boot; `tmp/logarea29.bin` -> `tmp/audio24-log.txt` (flush #8)
+shows the boot-args with `adsp=1`, `/dev/topaz-audio open` at t=16.4 and
+`topaz-audio write` at t=62.2. Rollback if ever needed:
+`fastboot flash boot tmp/boot-backup.bin`. Remaining objective items:
+microphone and Wi-Fi.
