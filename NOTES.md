@@ -1812,3 +1812,16 @@ payload_size = 0x001C0000. Added
 both the MI2S clock and the I2S config, log which works, and run the
 MAX98927 reset/ID even when the 0x43 probe NACKs. Verified: applies
 byte-for-byte, compiles 0/1.
+
+
+0986 CI: attempt 1 failed (runner), attempt 2 run `50197853279` (commit
+`a0a597b`) success. Kernel `xnu/out-0986/kernel.development.sweet` sha256
+`838881feea478e2ca64bed0adac5e1465728be0fec60ae689c31bc4267b74cc0`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio13.img`
+(len 6541312, sha256 `67e4e8b5df57b39b58b46ed68aa9acd98a6a8c28923630a84d27c628a63ac8fc`)
+with `tmp/build_0986audio.py` (modem4 + `adsp=1`). Vendor max98937 driver
+source is now in `tmp/gk-audio/asoc/codecs/max98937/`: mono channel map +
+common map registers extracted, presence = REV_ID & 0x40, enable =
+0x3A bit0 then 0xFF bit0 (plus DSP writes 0x0600/0x030d), MANUAL_DVDD off
+(no regulators). Next boot tells whether the amp ACKs and which AFE
+header (v3/v1) the DSP accepts. boot/userdata untouched.
