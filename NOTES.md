@@ -2015,3 +2015,20 @@ So the full path MAX98937 <- PRI_MI2S AFE port 0x1000 <- ADM COPP 0 <-
 ASM session 1 is functional for real PCM. Next possible steps: refine
 write flow control, feed the path from the iOS audio stack, or move to
 the mic / Wi-Fi.
+
+
+**0992 (2026-12-18): iOS audio integration - ring PCM into ASM/ADM.**
+Investigated the existing stream path: `/dev/topaz-audio` (cdev) and its
+ring buffer are the iOS-facing PCM interface, but `audio_dev_init`,
+`stream_open` and `stream_poll` were never called on ginkgo and the
+stream used the GPR AudioReach graph (PULL module). Also re-read the 0991
+log: all 16 ASM write-done events DID arrive (tokens 80000000..f at
+t=1.138-1.263), only after our 500 ms log, so event-based flow control is
+viable. Added `xnu/patches/0992-ginkgo-ios-audio-ring.patch`: RING_BYTES
+192512 (47 x 4 KiB), ring mapped once into ASM shared memory, cdev
+installed at boot with open/write logging, shared `pcm_path_on` for the
+ADM COPP -> AFE port 0x1000 + ASM session 1 path, MAX98937 enable on
+stream start, ring pump with write-done flow control (max 6 periods in
+flight) and DSP-read position updates, stop after 500 ms of no writes
+once all sent periods returned. Verified: applies byte-for-byte,
+compiles 0/1.

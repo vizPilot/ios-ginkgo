@@ -1,0 +1,400 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Fri, 18 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0992: ginkgo iOS audio - ring PCM into ASM/ADM
+
+/dev/topaz-audio existed but was dead on ginkgo: audio_dev_init,
+stream_open and stream_poll were never called, and stream_open used the
+GPR AudioReach graph.  The 0991 boot proved the APR PCM path works and
+that ASM write-done events do arrive (all 16 were in the log, just read
+too late).  Now: ring is 47 x 4 KiB, mapped once into ASM shared memory;
+the cdev is installed at boot and logs opens/writes; the stream path
+opens ADM COPP -> AFE port 0x1000 and ASM session 1 (shared with the
+boot test via pcm_path_on), enables the MAX98937, and pumps ring periods
+into the stream with write-done flow control (max 6 in flight), updating
+the DSP-read position for the user's write pacing.  Stops after 500 ms of
+no writes once every sent period came back.  This also shows in the log
+whether an iOS daemon actually uses /dev/topaz-audio.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1805,6 +1805,18 @@
+ 	return max98927_wr(reg, (uint8_t)((v & ~mask) | (val & mask)));
+ }
+ 
++static void
++max98927_enable(bool on)
++{
++	if (amp_is_937) {
++		(void)max98927_rmw(0x0039, 0x01, on ? 0x01 : 0x00);
++		(void)max98927_rmw(0x0500, 0x01, on ? 0x01 : 0x00);
++	} else {
++		(void)max98927_wr(0x003A, on ? 0x01 : 0x00);
++		(void)max98927_wr(0x00FF, on ? 0x01 : 0x00);
++	}
++}
++
+ static bool
+ max98927_probe(void)
+ {
+@@ -2023,13 +2035,7 @@
+ 	if (speaker_stage < 6) {
+ 		return;
+ 	}
+-	if (amp_is_937) {
+-		if (!max98927_rmw(0x0039, 0x01, 0x01) || !max98927_rmw(0x0500, 0x01, 0x01)) {
+-			return;
+-		}
+-	} else if (!max98927_wr(0x003A, 0x01) || !max98927_wr(0x00FF, 0x01)) {
+-		return;
+-	}
++	max98927_enable(true);
+ 	LOG("t=%u.%03u speaker: amp enabled", T);
+ 	if (speaker_stage < 7) {
+ 		return;
+@@ -2053,6 +2059,8 @@
+ #define ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2   0x00010D98u
+ #define ASM_SESSION_CMD_RUN_V2            0x00010DAAu
+ #define ASM_DATA_CMD_WRITE_V2             0x00010DABu
++#define ASM_STREAM_CMD_CLOSE              0x00010BCDu
++#define ADM_CMD_DEVICE_CLOSE_V5            0x00010327u
+ #define ASM_STREAM_POSTPROCOPO_ID_NONE     0x00010C68u
+ #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2 0x00010DA5u
+ #define ADM_MATRIX_ID_AUDIO_RX             0u
+@@ -2124,8 +2132,10 @@
+ 	return apr_call(APR_SVC_ASM, ASM_PORT_STREAM, opcode, p, n, 2000, a);
+ }
+ 
+-static void
+-apr_pcm_once(void)
++static bool pcm_path_open;
++
++static bool
++pcm_path_on(void)
+ {
+ 	struct {
+ 		uint16_t flags, mode, endpoint1, endpoint2;
+@@ -2154,61 +2164,71 @@
+ 	} __attribute__((packed)) format = { 20, 2, 16, 48000, 1, 0, { PCM_CHANNEL_FL, PCM_CHANNEL_FR } };
+ 	uint32_t run[3] = { 0, 0, 0 };
+ 	struct apr_answer a;
+-	uint32_t copp;
+-	int16_t *samples = (int16_t *)asm_buf;
+ 
+-	if (!speaker_ready || asm_buf == NULL) {
+-		return;
++	if (pcm_path_open) {
++		return true;
+ 	}
+-	speaker_ready = false;
+-	for (uint32_t i = 0; i < AUDIO_BUF_BYTES / 4; i++) {
+-		samples[2 * i] = pcm_tone[i % 48];
+-		samples[2 * i + 1] = pcm_tone[i % 48];
+-	}
+-	pcm_cache_clean(asm_buf, AUDIO_BUF_BYTES);
+-	LOG("t=%u.%03u pcm: buffer filled, ADM open", T);
+ 	if (!adm_call(ADM_CMD_DEVICE_OPEN_V5, &open, sizeof(open), &a) || a.opcode != ADM_CMDRSP_DEVICE_OPEN_V5) {
+ 		LOG("t=%u.%03u pcm: ADM open failed %08x", T, a.opcode);
+-		return;
++		return false;
+ 	}
+ 	if (a.words[0] != 0) {
+ 		LOG("t=%u.%03u pcm: ADM open status %u", T, a.words[0]);
+-		return;
++		return false;
+ 	}
+-	copp = a.words[1] & 0xFFFFu;
+-	LOG("t=%u.%03u pcm: COPP %u", T, copp);
+-	route.copp = copp;
+-	if (!asm_call(ASM_STREAM_CMD_OPEN_WRITE_V3, &openw, sizeof(openw), &a)) {
+-		LOG("t=%u.%03u pcm: ASM open failed", T);
+-		return;
++	route.copp = a.words[1] & 0xFFFFu;
++	LOG("t=%u.%03u pcm: COPP %u", T, route.copp);
++	if (!asm_call(ASM_STREAM_CMD_OPEN_WRITE_V3, &openw, sizeof(openw), &a) ||
++	    !adm_call(ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), &a) ||
++	    !asm_call(ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2, &format, sizeof(format), &a) ||
++	    !asm_call(ASM_SESSION_CMD_RUN_V2, run, sizeof(run), &a)) {
++		LOG("t=%u.%03u pcm: stream setup failed", T);
++		return false;
+ 	}
+-	if (!adm_call(ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), &a)) {
+-		LOG("t=%u.%03u pcm: matrix map failed", T);
++	pcm_path_open = true;
++	LOG("t=%u.%03u pcm: stream running", T);
++	return true;
++}
++
++static bool
++pcm_write(uint64_t dsp_addr, uint32_t handle, uint32_t size, uint32_t seq)
++{
++	struct {
++		uint32_t addr_lsw, addr_msw, map_handle, size, seq, ts_lsw, ts_msw, flags;
++	} __attribute__((packed)) wr = {
++		(uint32_t)dsp_addr, (uint32_t)(dsp_addr >> 32), handle, size, seq, 0, 0, 0
++	};
++
++	return apr_send_only(APR_SVC_ASM, ASM_PORT_STREAM, ASM_DATA_CMD_WRITE_V2, &wr, sizeof(wr),
++	    0x80000000u | (seq & 0x7FFFFFFFu));
++}
++
++static void
++apr_pcm_once(void)
++{
++	int16_t *samples = (int16_t *)asm_buf;
++
++	if (!speaker_ready || asm_buf == NULL) {
+ 		return;
+ 	}
+-	if (!asm_call(ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2, &format, sizeof(format), &a)) {
+-		LOG("t=%u.%03u pcm: format failed", T);
+-		return;
++	speaker_ready = false;
++	for (uint32_t i = 0; i < AUDIO_BUF_BYTES / 4; i++) {
++		samples[2 * i] = pcm_tone[i % 48];
++		samples[2 * i + 1] = pcm_tone[i % 48];
+ 	}
+-	if (!asm_call(ASM_SESSION_CMD_RUN_V2, run, sizeof(run), &a)) {
+-		LOG("t=%u.%03u pcm: run failed", T);
++	pcm_cache_clean(asm_buf, AUDIO_BUF_BYTES);
++	LOG("t=%u.%03u pcm: buffer filled", T);
++	if (!pcm_path_on()) {
+ 		return;
+ 	}
+-	LOG("t=%u.%03u pcm: stream running, %u periods", T, PCM_PERIODS);
+ 	pcm_writes_done = 0;
+ 	for (uint32_t i = 0; i < PCM_PERIODS; i++) {
+-		struct {
+-			uint32_t addr_lsw, addr_msw, map_handle, size, seq, ts_lsw, ts_msw, flags;
+-		} __attribute__((packed)) wr = {
+-			(uint32_t)(asm_dsp_pa + PCM_PERIOD * i), (uint32_t)((asm_dsp_pa + PCM_PERIOD * i) >> 32),
+-			asm_map_handle, PCM_PERIOD, i, 0, 0, 0
+-		};
+-		if (!apr_send_only(APR_SVC_ASM, ASM_PORT_STREAM, ASM_DATA_CMD_WRITE_V2, &wr, sizeof(wr), 0x80000000u | i)) {
++		if (!pcm_write(asm_dsp_pa + PCM_PERIOD * i, asm_map_handle, PCM_PERIOD, i)) {
+ 			LOG("t=%u.%03u pcm: write %u not sent", T, i);
+ 			break;
+ 		}
+ 	}
+-	IOSleep(500);
++	IOSleep(600);
+ 	LOG("t=%u.%03u pcm: %u of %u writes done", T, pcm_writes_done, PCM_PERIODS);
+ }
+ 
+@@ -2554,7 +2574,7 @@
+  * the last write. ioctl _IOW('r', 1, {below, muted}): the volume, eighths of a dB under the
+  * loudest (boot-arg adsp_vol, dB of the RX2 digital gain).
+  */
+-#define RING_BYTES          (48000u * 4)
++#define RING_BYTES          192512u             /* 47 x 4 KiB: page multiple for the ASM map */
+ #define LEAD_BYTES          (48u * 4 * 40)          /* 40 ms ahead of the DSP */
+ #define QUIET_MS            500
+ 
+@@ -2570,6 +2590,33 @@
+ static IOLock *stream_lock;
+ static bool stream_wake_flag;
+ 
++static uint32_t ring_map_handle;
++static uint64_t ring_dsp_pa;
++static uint32_t stream_seq, stream_done_base;
++static bool stream_map_tried;
++
++/* The ring, mapped for the DSP (the old GPR graph had a PULL module read it). */
++static bool
++stream_map_ring(void)
++{
++	struct {
++		uint16_t pool, regions;
++		uint32_t flags, lsw, msw, size;
++	} __attribute__((packed)) req = { ASM_SHMEM_4K_POOL, RING_BYTES / 4096u, 0, 0, 0, RING_BYTES };
++	struct apr_answer a;
++
++	ring_dsp_pa = ring_pa | ((uint64_t)(AUDIO_SID & 0xf) << 32);
++	req.lsw = (uint32_t)ring_dsp_pa;
++	req.msw = (uint32_t)(ring_dsp_pa >> 32);
++	if (!apr_call(APR_SVC_ASM, 0, ASM_CMD_SHARED_MEM_MAP_REGIONS, &req, sizeof(req), 1000, &a) ||
++	    a.opcode != ASM_CMDRSP_SHARED_MEM_MAP_REGIONS) {
++		LOG("t=%u.%03u stream: ring map failed", T);
++		return false;
++	}
++	ring_map_handle = a.words[0];
++	return true;
++}
++
+ static bool
+ stream_open(void)
+ {
+@@ -2580,60 +2627,77 @@
+ 		LOG("stream: no memory");
+ 		return false;
+ 	}
+-	stream_ready = graph_open(ring_pa, RING_BYTES, pos_pa);
++	bzero(ring, RING_BYTES);
++	stream_ready = stream_map_ring();
++	LOG("t=%u.%03u stream: ring pa %llx dsp %llx handle %x: %s", T, ring_pa, ring_dsp_pa, ring_map_handle,
++	    stream_ready ? "ready" : "failed");
+ 	return stream_ready;
+ }
+ 
+ static void
+-apply_volume(void)
+-{
+-	int db = vol_muted ? -84 : vol_db - (int)(vol_below / 8);
+-	if (db < -84) {
+-		db = -84;
+-	}
+-	lw(RX_MACRO + 0x514, (uint32_t)db & 0xFF);          /* RX_RX2_RX_VOL_CTL, s8 dB */
+-	vol_applied = vol_gen;
+-}
+-
+-static void
+ stream_start(void)
+ {
+-	if (stream_ran) {
+-		(void)sg_cmd(APM_GRAPH_PREPARE);
+-	}
+-	if (!sg_cmd(APM_GRAPH_START)) {
+-		LOG("stream: start failed");
++	if (!pcm_path_on()) {
+ 		return;
+ 	}
+-	stream_ran = true;
+-	if (!ports_up) {
+-		ports_and_pa();
+-		ports_up = true;
+-	}
+-	amp_on(true);
+-	apply_volume();
+-	lw(RX_MACRO + 0x518, 0x04);
+-	lw(RX_MACRO + 0x500, 0x24);                         /* RX2 path on */
++	IOLockLock(stream_lock);
++	write_off = 0;
++	pos_buf[1] = 0;
++	IOLockUnlock(stream_lock);
++	stream_seq = 0;
++	stream_done_base = pcm_writes_done;
++	max98927_enable(true);
+ 	playing = true;
++	stream_ran = true;
+ 	LOG("t=%u.%03u stream: playing", T);
+ }
+ 
+ static void
+ stream_stop(void)
+ {
++	struct apr_answer a;
++
+ 	playing = false;
+-	lw(RX_MACRO + 0x514, (uint32_t)-84 & 0xFF);         /* mute first, then the amp: no pop */
++	max98927_enable(false);
+ 	IOSleep(30);
+-	amp_on(false);
+-	IOSleep(10);
+-	lw(RX_MACRO + 0x500, 0x04);
+-	(void)sg_cmd(APM_GRAPH_STOP);
++	(void)asm_call(ASM_STREAM_CMD_CLOSE, NULL, 0, &a);
++	(void)adm_call(ADM_CMD_DEVICE_CLOSE_V5, NULL, 0, &a);
++	pcm_path_open = false;
+ 	bzero(ring, RING_BYTES);
+-	LOG("t=%u.%03u stream: stopped (%llu frames in, %llu dropped, %llu underruns)", T, frames_in, frames_dropped,
+-	    underruns);
++	LOG("t=%u.%03u stream: stopped (%llu frames in, %llu dropped)", T, frames_in, frames_dropped);
+ }
+ 
+-/* the audio thread: start / stop / volume, between GLINK polls */
++/* Move the ring's new periods into the running ASM stream. */
++static void
++stream_pump(void)
++{
++	uint32_t done, inflight, read_off, avail;
++
++	if (!playing) {
++		return;
++	}
++	done = pcm_writes_done - stream_done_base;
++	if (done > stream_seq) {
++		done = stream_seq;
++	}
++	inflight = stream_seq - done;
++	pos_buf[1] = done * PCM_PERIOD;
++	while (inflight < 6) {
++		read_off = (stream_seq * PCM_PERIOD) % RING_BYTES;
++		avail = (write_off + RING_BYTES - read_off) % RING_BYTES;
++		if (avail < PCM_PERIOD) {
++			break;
++		}
++		pcm_cache_clean(ring + read_off, PCM_PERIOD);
++		if (!pcm_write(ring_dsp_pa + read_off, ring_map_handle, PCM_PERIOD, stream_seq)) {
++			break;
++		}
++		stream_seq++;
++		inflight++;
++	}
++}
++
++/* the audio thread: start / stop / pump, between GLINK polls */
+ static void
+ stream_poll(void)
+ {
+@@ -2645,11 +2709,12 @@
+ 	nanoseconds_to_absolutetime((uint64_t)QUIET_MS * 1000000, &quiet);
+ 	if (!playing && last_write != 0 && now - last_write < quiet) {
+ 		stream_start();
+-	} else if (playing && now - last_write >= quiet) {
++	} else if (playing && now - last_write >= quiet &&
++	    pcm_writes_done - stream_done_base >= stream_seq) {
+ 		stream_stop();
+ 	}
+-	if (playing && vol_applied != vol_gen) {
+-		apply_volume();
++	if (playing) {
++		stream_pump();
+ 	}
+ }
+ 
+@@ -2713,9 +2778,12 @@
+ struct topaz_audio_volume_arg { uint32_t below, muted; };
+ #define TOPAZ_AUDIO_SET_VOLUME  _IOW('r', 1, struct topaz_audio_volume_arg)
+ 
++static uint32_t ta_writes;
++
+ static int
+ ta_open(dev_t, int, int, struct proc *)
+ {
++	LOG("t=%u.%03u /dev/topaz-audio open", T);
+ 	return 0;
+ }
+ 
+@@ -2736,6 +2804,10 @@
+ 		if (err != 0) {
+ 			return err;
+ 		}
++		ta_writes++;
++		if (ta_writes <= 3 || (ta_writes % 200) == 0) {
++			LOG("t=%u.%03u topaz-audio write %u (%d B)", T, ta_writes, (int)n);
++		}
+ 		(void)topaz_audio_write(buf, (uint32_t)(n / 4));
+ 	}
+ 	return 0;
+@@ -2824,6 +2896,7 @@
+ 	}
+ 	glink_register(QCHAN, qrtr_rx);
+ 	glink_register(ACHAN, apr_rx);
++	audio_dev_init();
+ 	for (;;) {
+ 		bool busy = glink_poll();
+ 		qrtr_poll();
+@@ -2831,6 +2904,13 @@
+ 		apr_asm_map_once();
+ 		apr_speaker_once();
+ 		apr_pcm_once();
++		if (asm_map_status == 0 && !stream_map_tried) {
++			stream_map_tried = true;
++			stream_open();
++		}
++		if (stream_ready) {
++			stream_poll();
++		}
+ 		if (*adsp_state & 1) {
+ 			LOG("t=%u.%03u *** ADSP FATAL (slave-kernel %08x) ***", T, *adsp_state);
+ 			crash_reason();
