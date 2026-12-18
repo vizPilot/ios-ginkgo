@@ -1997,3 +1997,21 @@ with `tmp/build_0991audio.py` (modem4 + `adsp=1`, stage default 8).
 READY, NOT BOOTED (user left). Next: confirm boot, listen for the PCM sine
 after the DTMF tone, pull the log and read `pcm: COPP`, the ASM/ADM
 results and `pcm: N of 16 writes done`. boot/userdata untouched.
+
+
+**0991 boot (2026-12-18): PCM PLAYBACK WORKS.** First boot of audio18
+missed the stage because speaker_stage defaults to 7; rebuilt the same
+kernel locally with `spk=8` (`modem4-audio18b`, sha256
+`408e5c9707ba0d856fd509b99fb9e9bd1ff4b58f2baf15c9a4c5ce6c341609a2`).
+User heard the DTMF tone and then the PCM sine ("sonó 2 veces").
+`tmp/logarea24.bin` -> `tmp/audio19-log.txt` (flush #5):
+- `amp enabled`, DTMF `00010102: result 0`
+- `pcm: buffer filled, ADM open`, `pcm: COPP 0`
+- `pcm: stream running, 16 periods`
+- `pcm: 0 of 16 writes done` - the DSP consumed the writes and played the
+  sine, but WRITE_DONE events were not observed with our counter (the
+  basic write flow works without them; flow control can be refined).
+So the full path MAX98937 <- PRI_MI2S AFE port 0x1000 <- ADM COPP 0 <-
+ASM session 1 is functional for real PCM. Next possible steps: refine
+write flow control, feed the path from the iOS audio stack, or move to
+the mic / Wi-Fi.
