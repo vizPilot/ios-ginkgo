@@ -1954,3 +1954,21 @@ with `tmp/build_0990audio.py` (modem4 + `adsp=1`). If the MAX98937 path
 is right, this boot enables the amp and plays the 300 ms DTMF tone; the
 log shows the family chosen, the DAI readbacks, the enable writes and
 the tone result. boot/userdata untouched.
+
+
+**0990 boot (2026-12-18): FIRST SPEAKER SOUND.** audio17 (sha256
+`6b94cb23...`) -> `tmp/logarea22.bin` -> `tmp/audio17-log.txt` (flush #9).
+The user heard the tone ("creo que sonó"). The full chain logged:
+- `amp id try 0: 1ff 00 (0) 600 43 (0)` -> `amp: MAX98937 revision 43
+  at i2c 0x3a` (so the chip really is a MAX98937; 0x1ff is not its ID).
+- `amp: configured (937, 23 c0 25 44)`: vendor mono channel map +
+  common map written, DAI 32-bit slots (0x23 = 0xc0), bsel 64 fs
+  (0x25 = 0x44 after RMW).
+- AFE: port 0x1000 I2S v1 `result 0`, IBIT clock 3.072 MHz v3
+  `result 0`, port start `result 0`.
+- `amp enabled` (0x39/0x500), then DTMF `00010102: result 0`.
+This closes the speaker bring-up path: TLMM pages, SE1 I2C, MAX98937
+init, PRI_MI2S AFE port and the AFE tone generator all work. Next steps:
+longer/louder tone if wanted, then a real PCM path (ASM stream + ADM
+routing to port 0x1000) and hooking it to the iOS audio stack; mic and
+Wi-Fi remain.
