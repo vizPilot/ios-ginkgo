@@ -1787,3 +1787,28 @@ with `tmp/build_0985audio.py` (modem4 + `adsp=1`). This boot should reach the
 amp reset and MI2S pins with correctly mapped TLMM pages; the log
 checkpoints will show whether the MAX98927 answers I2C and how far the
 AFE sequence gets. boot/userdata untouched.
+
+
+**0985 boot (2026-12-17): TLMM fixed; AFE service confirmed; clock packet
+rejected.** audio12 (sha256 `38ee1f3b...`) -> `tmp/logarea17.bin` ->
+`tmp/audio12-log.txt` (flush #40, ran to 360 s, no panic, no ADSP FATAL):
+- TLMM pages OK: `pins readback amp 00000001 mi2s 00000001`.
+- SE1 registers readable: `diag: status 00000000 irq 00000000 ctrl
+  00000000`; shared lock free; probe to the fsa4480 at 0x43 gets a NACK
+  (`probe err 6`), so that device does not answer - not a bus hang.
+- Framework: `fwk version ... build 2.9.0.0 services 8`, `svc 3 api 3`,
+  `svc 4 api 3` (AFE), `svc 7 api 2` (ASM), `svc 8 api 3` (ADM),
+  `svc 13 api 2` (LSM), `svc 9/10/11`.
+- First AFE clock packet `000100f3` -> `result 2` (EBADPARAM).
+The vendor audio source (`MiCode/vendor_qcom_opensource_audio-kernel`,
+branch `ginkgo-q-oss`, full tree now in `tmp/gk-audio/`) shows the exact AFE
+formats: `AFE_SVC_CMD_SET_PARAM 0x100f3` = payload_size + mem_hdr +
+param_hdr_v1; `AFE_SVC_CMD_SET_PARAM_V2 0x100fc` = mem_hdr +
+payload_size + param_hdr_v3 (16 B with instance id); port set-param
+`0x100ef` = port_id + payload_size + mem_hdr + header. My first packet
+used the port wrapper for a service command, so the DSP read
+payload_size = 0x001C0000. Added
+`xnu/patches/0986-ginkgo-speaker-afe-formats.patch`: try v3 then v1 for
+both the MI2S clock and the I2S config, log which works, and run the
+MAX98927 reset/ID even when the 0x43 probe NACKs. Verified: applies
+byte-for-byte, compiles 0/1.

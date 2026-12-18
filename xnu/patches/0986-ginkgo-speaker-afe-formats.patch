@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0986: ginkgo speaker - vendor-exact AFE parameter formats
+
+The 0985 boot ran to 360 s with no panic and proved: TLMM pages work, the
+shared SE1 lock is free, the fsa4480 at 0x43 NACKs (not a bus hang), the
+AVS firmware is 2.9.0.0 with AFE service 4, ASM 7, ADM 8, and the first
+AFE clock-set packet was rejected as EBADPARAM.  The vendor ginkgo q6afe
+(MiCode ginkgo-q-oss) shows the exact formats: service set-param v2
+0x100fc = mem_hdr + payload_size + param_hdr_v3 (with instance id), v1
+0x100f3 = payload_size + mem_hdr + param_hdr_v1; port set-param 0x100ef
+carries port_id + payload_size + mem_hdr + header.  Send the clock and
+I2S config with a v3 header first, then v1, logging each result, and do
+the MAX98927 reset/ID even if the 0x43 probe NACKed (only a busy lock
+skips it).
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1569,6 +1569,7 @@
+ #define AFE_PORT_CMD_DEVICE_START            0x000100E5u
+ #define AFE_PORT_CMD_SET_PARAM_V2           0x000100EFu
+ #define AFE_SVC_CMD_SET_PARAM               0x000100F3u
++#define AFE_SVC_CMD_SET_PARAM_V2            0x000100FCu
+ #define AFE_MODULE_AUDIO_DEV_INTERFACE      0x0001020Cu
+ #define AFE_PARAM_ID_I2S_CONFIG             0x0001020Du
+ #define AFE_MODULE_CLOCK_SET               0x0001028Fu
+@@ -1639,38 +1640,124 @@
+ 
+ /* An AFPR/AVS parameter in the packet (no shared memory), as q6afe sends it. */
+ static bool
+-afe_param(uint32_t opcode, uint16_t port, uint32_t module, uint32_t param, const void *data, uint16_t size)
++afe_answer(uint32_t sent, const struct apr_answer *a)
++{
++	if (a->opcode == APR_BASIC_RSP_RESULT && a->length >= 8) {
++		afe_last_status = a->words[1];
++		LOG("t=%u.%03u afe %08x: result %u", T, sent, a->words[1]);
++		return a->words[0] == sent && a->words[1] == 0;
++	}
++	LOG("t=%u.%03u afe %08x: rsp %08x len %u: %08x %08x", T, sent, a->opcode, a->length, a->words[0], a->words[1]);
++	return false;
++}
++
++/*
++ * module/param header as the ginkgo vendor q6afe sends it: v3 has an instance
++ * id and a 32-bit size (16 B), v1 has no instance and a 16-bit size (12 B).
++ */
++static uint32_t
++afe_param_hdr(uint8_t *p, uint32_t module, uint32_t param, uint32_t size, bool v3)
++{
++	uint16_t zero = 0;
++
++	memcpy(p, &module, 4);
++	p += 4;
++	if (v3) {
++		memcpy(p, &zero, 2); p += 2;          /* instance id */
++		memcpy(p, &zero, 2); p += 2;          /* reserved */
++		memcpy(p, &param, 4); p += 4;
++		memcpy(p, &size, 4); p += 4;
++		return 16;
++	}
++	memcpy(p, &param, 4); p += 4;
++	memcpy(p, &size, 2); p += 2;
++	memcpy(p, &zero, 2);
++	return 12;
++}
++
++static bool
++afe_clock_set(bool v3)
+ {
+ 	struct {
+-		uint16_t port_id, payload_size;
+-		uint32_t addr_lsw, addr_msw, map_handle;
+-		uint32_t module_id, param_id;
+-		uint16_t param_size, reserved;
+-	} __attribute__((packed)) req;
+-	uint8_t pkt[sizeof(req) + 32];
++		uint32_t version, id, hz;
++		uint16_t attri, root;
++		uint32_t enable;
++	} __attribute__((packed)) clk = { 1, AFE_CLK_PRI_MI2S_IBIT, 2304000u, 1, 0, 1 };
++	uint8_t pkt[64];
++	uint32_t off, payload;
+ 	struct apr_answer a;
+ 
+-	if (size > 32) {
++	bzero(pkt, sizeof(pkt));
++	if (v3) {
++		payload = 16 + sizeof(clk);
++		memcpy(pkt + 12, &payload, 4);        /* mem_hdr, then payload size */
++	} else {
++		payload = 12 + sizeof(clk);
++		memcpy(pkt, &payload, 4);             /* payload size, then mem_hdr */
++	}
++	off = 16;
++	off += afe_param_hdr(pkt + off, AFE_MODULE_CLOCK_SET, AFE_PARAM_ID_CLOCK_SET, sizeof(clk), v3);
++	memcpy(pkt + off, &clk, sizeof(clk));
++	off += sizeof(clk);
++	if (!apr_call(APR_SVC_AFE, 0, v3 ? AFE_SVC_CMD_SET_PARAM_V2 : AFE_SVC_CMD_SET_PARAM, pkt, off, 1000, &a)) {
+ 		return false;
+ 	}
+-	bzero(&req, sizeof(req));
+-	req.port_id = port;
+-	req.payload_size = (uint16_t)(12 + size);
+-	req.module_id = module;
+-	req.param_id = param;
+-	req.param_size = size;
+-	memcpy(pkt, &req, sizeof(req));
+-	memcpy(pkt + sizeof(req), data, size);
+-	if (!apr_call(APR_SVC_AFE, 0, opcode, pkt, sizeof(req) + size, 1000, &a)) {
++	return afe_answer(v3 ? AFE_SVC_CMD_SET_PARAM_V2 : AFE_SVC_CMD_SET_PARAM, &a);
++}
++
++static bool
++afe_i2s_config(bool v3)
++{
++	struct {
++		uint32_t minor_version;
++		uint16_t bit_width, channel_mode, mono_stereo, ws_src;
++		uint32_t sample_rate;
++		uint16_t data_format, reserved;
++	} __attribute__((packed)) i2s = { 1, 24, 1, 1, 1, 48000, 0, 0 };
++	uint8_t pkt[64];
++	uint16_t port = AFE_PORT_PRI_MI2S_RX, payload;
++	uint32_t off = 4;
++	struct apr_answer a;
++
++	bzero(pkt, sizeof(pkt));
++	memcpy(pkt, &port, 2);
++	payload = (uint16_t)((v3 ? 16 : 12) + sizeof(i2s));
++	memcpy(pkt + 2, &payload, 2);
++	off += 12;                                   /* mem_mapping_hdr */
++	off += afe_param_hdr(pkt + off, AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_I2S_CONFIG, sizeof(i2s), v3);
++	memcpy(pkt + off, &i2s, sizeof(i2s));
++	off += sizeof(i2s);
++	if (!apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_SET_PARAM_V2, pkt, off, 1000, &a)) {
+ 		return false;
+ 	}
+-	if (a.opcode == APR_BASIC_RSP_RESULT && a.length >= 8) {
+-		afe_last_status = a.words[1];
+-		LOG("t=%u.%03u afe %08x: result %u", T, opcode, a.words[1]);
+-		return a.words[0] == opcode && a.words[1] == 0;
++	return afe_answer(AFE_PORT_CMD_SET_PARAM_V2, &a);
++}
++
++static bool
++afe_port_start(void)
++{
++	uint16_t start[2] = { AFE_PORT_PRI_MI2S_RX, 0 };
++	struct apr_answer a;
++
++	if (!apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, start, sizeof(start), 1000, &a)) {
++		return false;
+ 	}
+-	LOG("t=%u.%03u afe %08x: rsp %08x len %u: %08x %08x", T, opcode, a.opcode, a.length, a.words[0], a.words[1]);
+-	return false;
++	return afe_answer(AFE_PORT_CMD_DEVICE_START, &a);
++}
++
++static bool
++afe_dtmf(void)
++{
++	struct {
++		int64_t duration_ms;
++		uint16_t high, low, gain, num_ports, port_id, reserved;
++	} __attribute__((packed)) tone = { 300, 1209, 697, 0x20, 1, AFE_PORT_PRI_MI2S_RX, 0 };
++	struct apr_answer a;
++
++	if (!apr_call(APR_SVC_AFE, 0, AFE_PORTS_CMD_DTMF_CTL, &tone, sizeof(tone), 1000, &a)) {
++		return false;
++	}
++	return afe_answer(AFE_PORTS_CMD_DTMF_CTL, &a);
+ }
+ 
+ static void
+@@ -1753,24 +1840,7 @@
+ static void
+ apr_speaker_once(void)
+ {
+-	static const struct {
+-		uint32_t minor_version;
+-		uint16_t bit_width, channel_mode, mono_stereo, ws_src;
+-		uint32_t sample_rate;
+-		uint16_t data_format, reserved;
+-	} __attribute__((packed)) i2s = { 1, 24, 1, 1, 1, 48000, 0, 0 };
+-	struct {
+-		uint32_t version, id, hz;
+-		uint16_t attri, root;
+-		uint32_t enable;
+-	} __attribute__((packed)) clk = { 1, AFE_CLK_PRI_MI2S_IBIT, 2304000u, 1, 0, 1 };
+-	struct {
+-		int64_t duration_ms;
+-		uint16_t high, low, gain, num_ports, port_id, reserved;
+-	} __attribute__((packed)) tone = { 300, 1209, 697, 0x20, 1, AFE_PORT_PRI_MI2S_RX, 0 };
+-	uint16_t start[2] = { AFE_PORT_PRI_MI2S_RX, 0 };
+-	struct apr_answer a;
+-	bool amp_ok = false;
++	bool amp_ok = false, clk_v3 = true, i2s_v3 = true;
+ 	int diag;
+ 
+ 	if (speaker_done || !asm_map_done || asm_map_status != 0) {
+@@ -1796,11 +1866,9 @@
+ 		LOG("t=%u.%03u speaker: i2c1 not ready", T);
+ 		return;
+ 	}
+-	LOG("t=%u.%03u speaker: pins readback amp %08x mi2s %08x", T,
+-	    *(volatile uint32_t *)tlmm_west, *(volatile uint32_t *)tlmm_east);
+ 	diag = sweet_i2c1_diag();
+ 	LOG("t=%u.%03u speaker: i2c diag %d", T, diag);
+-	if (diag == 0 && speaker_stage >= 2) {
++	if (diag != EBUSY && speaker_stage >= 2) {
+ 		LOG("t=%u.%03u speaker: amp reset low", T);
+ 		tlmm_pin(tlmm_west, 0, 0, true, false);
+ 		IOSleep(1);
+@@ -1812,32 +1880,33 @@
+ 	if (speaker_stage < 4) {
+ 		return;
+ 	}
+-	tlmm_pin(tlmm_east, 0, 1, true, true);           /* SCK */
+-	tlmm_pin(tlmm_east, 1, 1, true, true);           /* WS */
+-	tlmm_pin(tlmm_east, 2, 1, false, false);         /* SD0, input-enable as stock */
+-	tlmm_pin(tlmm_east, 3, 1, true, true);           /* SD1 */
++	tlmm_pin(tlmm_east, 0, 1, true, true);          /* SCK gpio113 */
++	tlmm_pin(tlmm_east, 1, 1, true, true);          /* WS gpio114 */
++	tlmm_pin(tlmm_east, 2, 1, false, false);        /* SD0 gpio115, input-enable as stock */
++	tlmm_pin(tlmm_east, 3, 1, true, true);          /* SD1 gpio116 */
+ 	apr_fwk_versions();
+-	if (!afe_param(AFE_SVC_CMD_SET_PARAM, 0, AFE_MODULE_CLOCK_SET, AFE_PARAM_ID_CLOCK_SET, &clk, sizeof(clk))) {
+-		return;
++	if (!afe_clock_set(true)) {
++		clk_v3 = false;
++		if (!afe_clock_set(false)) {
++			LOG("t=%u.%03u speaker: MI2S bit clock failed", T);
++			return;
++		}
+ 	}
+-	LOG("t=%u.%03u speaker: MI2S bit clock 2304000 Hz on", T);
+-	if (!afe_param(AFE_PORT_CMD_SET_PARAM_V2, AFE_PORT_PRI_MI2S_RX, AFE_MODULE_AUDIO_DEV_INTERFACE,
+-	    AFE_PARAM_ID_I2S_CONFIG, &i2s, sizeof(i2s))) {
+-		return;
++	LOG("t=%u.%03u speaker: MI2S bit clock 2304000 Hz on (%s header)", T, clk_v3 ? "v3" : "v1");
++	if (!afe_i2s_config(true)) {
++		i2s_v3 = false;
++		if (!afe_i2s_config(false)) {
++			LOG("t=%u.%03u speaker: PRI MI2S RX config failed", T);
++			return;
++		}
+ 	}
+-	LOG("t=%u.%03u speaker: PRI MI2S RX 24-bit stereo 48 kHz configured", T);
++	LOG("t=%u.%03u speaker: PRI MI2S RX 24-bit stereo 48 kHz configured (%s header)", T, i2s_v3 ? "v3" : "v1");
+ 	if (speaker_stage < 5) {
+ 		return;
+ 	}
+-	if (!apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, start, sizeof(start), 1000, &a)) {
++	if (!afe_port_start()) {
+ 		return;
+ 	}
+-	if (a.opcode == APR_BASIC_RSP_RESULT && a.length >= 8) {
+-		LOG("t=%u.%03u afe %08x: result %u", T, AFE_PORT_CMD_DEVICE_START, a.words[1]);
+-		if (a.words[1] != 0) {
+-			return;
+-		}
+-	}
+ 	LOG("t=%u.%03u speaker: PRI MI2S RX port started", T);
+ 	if (!amp_ok) {
+ 		LOG("t=%u.%03u speaker: no amp, tone skipped", T);
+@@ -1846,7 +1915,6 @@
+ 	if (speaker_stage < 6) {
+ 		return;
+ 	}
+-	/* amp on, then a short quiet DTMF tone into the port */
+ 	if (!max98927_wr(0x003A, 0x01) || !max98927_wr(0x00FF, 0x01)) {
+ 		return;
+ 	}
+@@ -1854,15 +1922,7 @@
+ 	if (speaker_stage < 7) {
+ 		return;
+ 	}
+-	/* AFE_PORTS_CMD_DTMF_CTL carries the tone directly, no param header */
+-	if (!apr_call(APR_SVC_AFE, 0, AFE_PORTS_CMD_DTMF_CTL, &tone, sizeof(tone), 1000, &a)) {
+-		return;
+-	}
+-	if (a.opcode == APR_BASIC_RSP_RESULT && a.length >= 8) {
+-		LOG("t=%u.%03u afe %08x: result %u", T, AFE_PORTS_CMD_DTMF_CTL, a.words[1]);
+-	} else {
+-		LOG("t=%u.%03u afe %08x: rsp %08x len %u", T, AFE_PORTS_CMD_DTMF_CTL, a.opcode, a.length);
+-	}
++	(void)afe_dtmf();
+ }
+ 
+ /* ---------------------------------------------------------------- codec (WCD937x AUX + sia8159) */
