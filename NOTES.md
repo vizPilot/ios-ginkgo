@@ -2044,3 +2044,15 @@ Next boot: the DTMF and direct PCM tests still run; the ring/cdev
 integration then logs `/dev/topaz-audio open` and `topaz-audio write N`
 if an iOS daemon uses it, and `stream: playing` / `stream: stopped` with
 the pump. boot/userdata untouched.
+
+
+**0992 boot (2026-12-18): cdev alive, ring map refused, no userland use.**
+audio19 (sha256 `2ba0d844...`) -> `tmp/logarea25.bin` ->
+`tmp/audio20-log.txt` (flush #18): `/dev/topaz-audio: ready` (the cdev is
+now installed), then `stream: ring map failed` - the 47-region (192 KiB)
+ASM map of the ring was refused - and no `topaz-audio open`/`write` line,
+so no iOS daemon touched the device during this boot (nothing was playing
+either). Added `xnu/patches/0993-ginkgo-ios-audio-ring8.patch`: ring is
+32 KiB (8 regions) and the DSP reply is logged on failure. Next boot:
+play UI sounds on the device so a daemon writes to the ring, then read
+the log. Verified: applies byte-for-byte, compiles 0/1.

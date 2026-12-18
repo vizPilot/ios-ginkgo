@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Fri, 18 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0993: ginkgo iOS audio - smaller ring, log the map reply
+
+The 0992 boot installed /dev/topaz-audio ("ready") but the 47-region
+(192 KiB) ASM map of the ring was refused, and no process opened the
+device during the boot.  Use a 32 KiB ring (8 regions, on top of the 16
+the test buffer already maps) and log the DSP reply when the map fails,
+so the next boot shows the error code.  The boot instructions ask for UI
+sounds so a daemon actually writes to the ring.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -2574,7 +2574,7 @@
+  * the last write. ioctl _IOW('r', 1, {below, muted}): the volume, eighths of a dB under the
+  * loudest (boot-arg adsp_vol, dB of the RX2 digital gain).
+  */
+-#define RING_BYTES          192512u             /* 47 x 4 KiB: page multiple for the ASM map */
++#define RING_BYTES          32768u              /* 8 x 4 KiB: the DSP refuses large maps? */
+ #define LEAD_BYTES          (48u * 4 * 40)          /* 40 ms ahead of the DSP */
+ #define QUIET_MS            500
+ 
+@@ -2610,7 +2610,7 @@
+ 	req.msw = (uint32_t)(ring_dsp_pa >> 32);
+ 	if (!apr_call(APR_SVC_ASM, 0, ASM_CMD_SHARED_MEM_MAP_REGIONS, &req, sizeof(req), 1000, &a) ||
+ 	    a.opcode != ASM_CMDRSP_SHARED_MEM_MAP_REGIONS) {
+-		LOG("t=%u.%03u stream: ring map failed", T);
++		LOG("t=%u.%03u stream: ring map failed: rsp %08x %u B: %08x %08x", T, a.opcode, a.length, a.words[0], a.words[1]);
+ 		return false;
+ 	}
+ 	ring_map_handle = a.words[0];
