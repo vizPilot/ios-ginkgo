@@ -1755,3 +1755,13 @@ Added `xnu/patches/0984-ginkgo-speaker-tlmm-tiles.patch`: tile-aware
 `tlmm_pin`, correct tiles for amp reset and MI2S pins, GPIO4/5 mux
 dropped, and pin-config readbacks as checkpoints. Verified: applies
 byte-for-byte, compiles 0/1.
+
+
+0984 CI: run `50189017800` (commit `0856ef6`) success on attempt 1.
+Kernel `xnu/out-0984/kernel.development.sweet` sha256
+`6d934eda1f4eea3ac916364720da70f78814a4e9adac911b32532dae68e14666`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio11.img`
+(len 6541312, sha256 `b26512f1304ad69511acca541bfb9f7d9c65171437de5a07359bcd68b8ac563e`)
+with `tmp/build_0984audio.py` (modem4 + `adsp=1`). Expected log: pin
+readbacks from WEST/EAST, SE1 diag, MAX98927 revision, and the AFE
+service/fwk/port results. boot/userdata untouched.
