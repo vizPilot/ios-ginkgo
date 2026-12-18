@@ -1825,3 +1825,27 @@ common map registers extracted, presence = REV_ID & 0x40, enable =
 0x3A bit0 then 0xFF bit0 (plus DSP writes 0x0600/0x030d), MANUAL_DVDD off
 (no regulators). Next boot tells whether the amp ACKs and which AFE
 header (v3/v1) the DSP accepts. boot/userdata untouched.
+
+
+**0986 boot (2026-12-17): amp ACKs but ID reads 0; clock still EBADPARAM.**
+audio13 (sha256 `67e4e8b5...`) -> `tmp/logarea18.bin` -> `tmp/audio13-log.txt`
+(flush #42). No sound (user), no panic:
+- `amp id try 0: err 0 val 00` - the MAX98927 at 0x3a ACKs on I2C, but
+  REV_ID (0x1ff) read 0x00. The vendor driver retries with delays
+  `{10,20,30,40,50}` ms and accepts when `(reg & 0x40)`, so one attempt was
+  too few.
+- AFE clock: `000100fc: result 2` and `000100f3: result 2` - both header
+  formats (v3 with instance id, v1) rejected as EBADPARAM, so the wrapper
+  was not the (only) problem. The vendor ginkgo sources were pulled
+  (`MiCode/vendor_qcom_opensource_audio-kernel`, branch `ginkgo-q-oss`,
+  full tree in `tmp/gk-audio/`): service ids AFE 4 / ASM 7 / ADM 8 are
+  confirmed, and the vendor max98937 driver (`asoc/codecs/max98937/`)
+  gives the exact mono channel map + common map, presence = `REV_ID &
+  0x40`, enable = 0x3a bit0 then 0xff bit0, `MANUAL_DVDD_ENABLE 0` (no
+  regulators), 24-bit mapped to 32-bit slots (64 fs), retry delays.
+Added `xnu/patches/0987-ginkgo-speaker-vendor-amp-clock.patch`: vendor
+amp retries/tables and 64 fs DAI, and an AFE experiment that configures
+the port first (v3 then v1) and then tries clock variants
+(IBIT/EBIT, attri 1/4, enable 1/0, v3/v1), logging every result.
+Verified: applies byte-for-byte, compiles 0/1. User went to sleep after
+the 0986 boot; audio14 is built and ready for the next confirmed boot.

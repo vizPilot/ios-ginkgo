@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0986: ginkgo speaker - vendor-exact AFE parameter formats
+
+The 0985 boot ran to 360 s with no panic and proved: TLMM pages work, the
+shared SE1 lock is free, the fsa4480 at 0x43 NACKs (not a bus hang), the
+AVS firmware is 2.9.0.0 with AFE service 4, ASM 7, ADM 8, and the first
+AFE clock-set packet was rejected as EBADPARAM.  The vendor ginkgo q6afe
+(MiCode ginkgo-q-oss) shows the exact formats: service set-param v2
+0x100fc = mem_hdr + payload_size + param_hdr_v3 (with instance id), v1
+0x100f3 = payload_size + mem_hdr + param_hdr_v1; port set-param 0x100ef
+carries port_id + payload_size + mem_hdr + header.  Send the clock and
+I2S config with a v3 header first, then v1, logging each result, and do
+the MAX98927 reset/ID even if the 0x43 probe NACKed (only a busy lock
+skips it).
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1577,6 +1577,7 @@
+ #define AFE_PORTS_CMD_DTMF_CTL              0x00010102u
+ #define AFE_PORT_PRI_MI2S_RX                0x1000u
+ #define AFE_CLK_PRI_MI2S_IBIT                0x100u
++#define AFE_CLK_PRI_MI2S_EBIT                0x101u
+ 
+ /* trinket pins are tiled: WEST +0x100000, EAST +0x900000 over 0x400000.  Map only
+  * the pages used: GPIO 27 is WEST 0x51b000, GPIO 113..116 are EAST 0xd71000. */
+@@ -1676,17 +1677,18 @@
+ }
+ 
+ static bool
+-afe_clock_set(bool v3)
++afe_clock_set(uint32_t id, uint32_t hz, uint16_t attri, uint32_t enable, bool v3)
+ {
+ 	struct {
+ 		uint32_t version, id, hz;
+ 		uint16_t attri, root;
+ 		uint32_t enable;
+-	} __attribute__((packed)) clk = { 1, AFE_CLK_PRI_MI2S_IBIT, 2304000u, 1, 0, 1 };
++	} __attribute__((packed)) clk = { 1, id, hz, 0, 0, enable };
+ 	uint8_t pkt[64];
+ 	uint32_t off, payload;
+ 	struct apr_answer a;
+ 
++	clk.attri = attri;
+ 	bzero(pkt, sizeof(pkt));
+ 	if (v3) {
+ 		payload = 16 + sizeof(clk);
+@@ -1783,64 +1785,86 @@
+ static bool
+ max98927_probe(void)
+ {
++	/* vendor max98937.c: mono channel map, then the common map */
+ 	static const struct {
+ 		uint16_t reg;
+ 		uint8_t val;
+-	} init[] = {
+-		{ 0x0100, 0x01 },                       /* soft reset */
+-		{ 0x001C, 0xFF }, { 0x001D, 0xFF },
+-		{ 0x0025, 0x80 }, { 0x0026, 0x01 },
+-		{ 0x0036, 0x38 }, { 0x003C, 0x05 },     /* +13 dB, speaker gain */
+-		{ 0x0037, 0x03 }, { 0x003F, 0xF7 },
+-		{ 0x0040, 0x1C }, { 0x0042, 0x3E },     /* boost */
+-		{ 0x0043, 0x04 }, { 0x0044, 0x00 }, { 0x0045, 0x24 },
+-		{ 0x007F, 0x06 },
+-		{ 0x0082, 0x08 }, { 0x0086, 0x01 }, { 0x0087, 0x10 },
+-		{ 0x001E, 0x10 },                       /* IV slots: I1, V0 */
+-		{ 0x001C, 0xFE }, { 0x001A, 0x01 },
+-		{ 0x001C, 0xEE }, { 0x001A, 0x11 },
+-		{ 0x0021, 0x00 },                       /* DAI clock: I2S slave */
+-		{ 0x0018, 0x03 },                       /* PCM RX CH0+CH1 */
+-		{ 0x003B, 0x00 }, { 0x0035, 0x00 },
+-		{ 0x0020, 0x80 },                       /* 24-bit samples, I2S */
+-		{ 0x0023, 0x08 }, { 0x0024, 0x88 },     /* 48 kHz, IV 48 kHz */
+-		{ 0x0022, 0x23 },                       /* 48 BCLK per LRCLK */
++	} chan[] = {
++		{ 0x0041, 0x01 }, { 0x001E, 0x01 }, { 0x0018, 0x03 }, { 0x001A, 0x03 },
++		{ 0x001C, 0xFC }, { 0x0025, 0x80 }, { 0x0026, 0x01 },
++	}, common[] = {
++		{ 0x0053, 0x00 }, { 0x0055, 0x00 }, { 0x0072, 0x14 }, { 0x0073, 0x00 },
++		{ 0x0074, 0x0C }, { 0x0075, 0x00 }, { 0x0076, 0x10 }, { 0x0077, 0x00 },
++		{ 0x0078, 0x0C }, { 0x0079, 0x00 }, { 0x007A, 0x0C }, { 0x007B, 0x06 },
++		{ 0x007C, 0x18 }, { 0x007D, 0x0C }, { 0x007E, 0x08 }, { 0x007F, 0x0E },
++		{ 0x0080, 0x80 }, { 0x0081, 0x00 }, { 0x005E, 0x00 }, { 0x005F, 0x00 },
++		{ 0x0060, 0x00 }, { 0x0061, 0x00 }, { 0x0043, 0x07 }, { 0x0014, 0x78 },
++		{ 0x0015, 0xFF }, { 0x0017, 0x55 }, { 0x003F, 0xF7 }, { 0x001B, 0x00 },
++		{ 0x0019, 0x00 }, { 0x001F, 0x00 }, { 0x001D, 0xFF }, { 0x003E, 0x00 },
++		{ 0x0035, 0x00 }, { 0x0036, 0x38 }, { 0x0037, 0x33 }, { 0x0039, 0x01 },
++		{ 0x003C, 0x05 }, { 0x003D, 0x85 }, { 0x0040, 0x1C }, { 0x0042, 0x3E },
++		{ 0x0044, 0x00 }, { 0x0045, 0x00 }, { 0x0016, 0x00 }, { 0x0082, 0x0C },
++		{ 0x0086, 0x01 }, { 0x0052, 0x00 },
++		/* DAI: I2S slave, 32-bit slots (vendor maps 24-bit to 32), 48 kHz, 64 BCLK/LRCLK */
++		{ 0x0021, 0x00 }, { 0x0020, 0xC0 }, { 0x0023, 0x08 }, { 0x0024, 0x88 },
++		{ 0x0022, 0x24 },
+ 	};
++	static const unsigned retry_ms[] = { 10, 20, 30, 40, 50 };
+ 	uint8_t v = 0;
+ 	int err = -1;
+ 
+-	for (unsigned i = 0; i < 2; i++) {
++	for (unsigned i = 0; i <= sizeof(retry_ms) / sizeof(retry_ms[0]); i++) {
+ 		err = sweet_i2c1_read16(MAX98927_ADDR, MAX98927_REV_ID, &v, 1);
+ 		LOG("t=%u.%03u speaker: amp id try %u: err %d val %02x", T, i, err, v);
+-		if (err == 0) {
++		if (err == 0 && (v & 0x40) != 0) {
+ 			break;
+ 		}
+-		IOSleep(10);
++		if (i < sizeof(retry_ms) / sizeof(retry_ms[0])) {
++			IOSleep(retry_ms[i]);
++		}
+ 	}
+-	if (err != 0 || v == 0x00 || v == 0xFF || v == 0x7F) {
++	if (err != 0 || (v & 0x40) == 0) {
+ 		LOG("t=%u.%03u amp: no revision at 0x%02x (read %02x)", T, MAX98927_ADDR, v);
+ 		return false;
+ 	}
+ 	amp_rev = v;
+ 	LOG("t=%u.%03u amp: MAX98927 revision %02x at i2c 0x%02x", T, v, MAX98927_ADDR);
+-	if (speaker_stage < 3) {
+-		return true;
+-	}
+-	for (unsigned i = 0; i < sizeof(init) / sizeof(init[0]); i++) {
+-		if (!max98927_wr(init[i].reg, init[i].val)) {
++	for (unsigned i = 0; i < sizeof(chan) / sizeof(chan[0]); i++) {
++		if (!max98927_wr(chan[i].reg, chan[i].val)) {
+ 			return false;
+ 		}
+ 	}
+-	if (max98927_rd(0x0020, &v) && max98927_rd(0x0022, &v)) {
+-		LOG("t=%u.%03u amp: configured (mode %02x)", T, v);
++	for (unsigned i = 0; i < sizeof(common) / sizeof(common[0]); i++) {
++		if (!max98927_wr(common[i].reg, common[i].val)) {
++			return false;
++		}
+ 	}
++	LOG("t=%u.%03u amp: configured (vendor maps, 64 fs 32-bit slots)", T);
+ 	return true;
+ }
+ 
+ static void
+ apr_speaker_once(void)
+ {
+-	bool amp_ok = false, clk_v3 = true, i2s_v3 = true;
++	struct {
++		uint32_t minor_version;
++		uint16_t bit_width, channel_mode, mono_stereo, ws_src;
++		uint32_t sample_rate;
++		uint16_t data_format, reserved;
++	} __attribute__((packed)) i2s = { 1, 32, 1, 1, 1, 48000, 0, 0 };
++	static const struct {
++		uint32_t id, hz;
++		uint16_t attri;
++		uint32_t enable;
++		bool v3;
++	} clks[] = {
++		{ AFE_CLK_PRI_MI2S_IBIT, 3072000u, 1, 1, true },
++		{ AFE_CLK_PRI_MI2S_IBIT, 3072000u, 4, 1, true },
++		{ AFE_CLK_PRI_MI2S_EBIT, 3072000u, 1, 1, true },
++		{ AFE_CLK_PRI_MI2S_IBIT, 3072000u, 1, 0, true },
++		{ AFE_CLK_PRI_MI2S_IBIT, 3072000u, 1, 1, false },
++	};
++	bool amp_ok = false, clk_ok = false, i2s_ok;
+ 	int diag;
+ 
+ 	if (speaker_done || !asm_map_done || asm_map_status != 0) {
+@@ -1873,7 +1897,7 @@
+ 		tlmm_pin(tlmm_west, 0, 0, true, false);
+ 		IOSleep(1);
+ 		tlmm_pin(tlmm_west, 0, 0, true, true);
+-		IOSleep(2);
++		IOSleep(5);
+ 		LOG("t=%u.%03u speaker: amp reset released", T);
+ 		amp_ok = max98927_probe();
+ 	}
+@@ -1885,22 +1909,19 @@
+ 	tlmm_pin(tlmm_east, 2, 1, false, false);        /* SD0 gpio115, input-enable as stock */
+ 	tlmm_pin(tlmm_east, 3, 1, true, true);          /* SD1 gpio116 */
+ 	apr_fwk_versions();
+-	if (!afe_clock_set(true)) {
+-		clk_v3 = false;
+-		if (!afe_clock_set(false)) {
+-			LOG("t=%u.%03u speaker: MI2S bit clock failed", T);
+-			return;
+-		}
+-	}
+-	LOG("t=%u.%03u speaker: MI2S bit clock 2304000 Hz on (%s header)", T, clk_v3 ? "v3" : "v1");
+-	if (!afe_i2s_config(true)) {
+-		i2s_v3 = false;
+-		if (!afe_i2s_config(false)) {
+-			LOG("t=%u.%03u speaker: PRI MI2S RX config failed", T);
+-			return;
+-		}
++	/* the port first, so we learn whether 0x100ef accepts the v3 header */
++	i2s_ok = afe_i2s_config(true);
++	LOG("t=%u.%03u speaker: PRI MI2S RX i2s v3: %d", T, i2s_ok);
++	if (!i2s_ok) {
++		i2s_ok = afe_i2s_config(false);
++		LOG("t=%u.%03u speaker: PRI MI2S RX i2s v1: %d", T, i2s_ok);
++	}
++	/* then the bit clock: variants until one is accepted */
++	for (unsigned i = 0; i < sizeof(clks) / sizeof(clks[0]) && !clk_ok; i++) {
++		clk_ok = afe_clock_set(clks[i].id, clks[i].hz, clks[i].attri, clks[i].enable, clks[i].v3);
++		LOG("t=%u.%03u speaker: clock %02x %u Hz attri %u en %u %s: %d", T, clks[i].id, clks[i].hz,
++		    clks[i].attri, clks[i].enable, clks[i].v3 ? "v3" : "v1", clk_ok);
+ 	}
+-	LOG("t=%u.%03u speaker: PRI MI2S RX 24-bit stereo 48 kHz configured (%s header)", T, i2s_v3 ? "v3" : "v1");
+ 	if (speaker_stage < 5) {
+ 		return;
+ 	}
