@@ -2056,3 +2056,13 @@ either). Added `xnu/patches/0993-ginkgo-ios-audio-ring8.patch`: ring is
 32 KiB (8 regions) and the DSP reply is logged on failure. Next boot:
 play UI sounds on the device so a daemon writes to the ring, then read
 the log. Verified: applies byte-for-byte, compiles 0/1.
+
+
+0993 CI: run `50349541269` (commit `7aa5e83`) success on attempt 1.
+Kernel `xnu/out-0993/kernel.development.sweet` sha256
+`5b87cf37927123373b7830565575ffba18f84f55537cc213e96a72a8eac01cd0`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio20.img`
+(len 6545408, sha256 `0dbf7aa1147687af35f8b49ea2da59e0ea1da7efca5dbc0a372b2fb5bdf70f55`)
+with `tmp/build_0993audio.py` (modem4 + `adsp=1`). Boot with UI sounds so a
+daemon writes to the ring; the log shows the ring map reply and the
+stream activity. boot/userdata untouched.
