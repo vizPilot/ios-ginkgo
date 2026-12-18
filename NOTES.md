@@ -1986,3 +1986,14 @@ V2, ASM run V2, and 16 queued 4 KiB ASM write commands (write-done
 events counted in the APR receiver). Stage `spk=8` is the default;
 `spk=7` stops after the DTMF tone. Verified: applies byte-for-byte,
 compiles 0/1.
+
+
+0991 CI: run `50312388997` (commit `8f97c11`) success on attempt 1.
+Kernel `xnu/out-0991/kernel.development.sweet` sha256
+`98bacf5b508ea4a0f1a26a162f1ee72c3635f8904cde1e3af5bad4f7abbd1b77`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio18.img`
+(len 6545408, sha256 `ef0297b3fbcb737ea643cdeae83a309af66ac514802b669d2017a210d336d6e4`)
+with `tmp/build_0991audio.py` (modem4 + `adsp=1`, stage default 8).
+READY, NOT BOOTED (user left). Next: confirm boot, listen for the PCM sine
+after the DTMF tone, pull the log and read `pcm: COPP`, the ASM/ADM
+results and `pcm: N of 16 writes done`. boot/userdata untouched.
