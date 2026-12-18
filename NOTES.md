@@ -1913,3 +1913,13 @@ and probe SE1 at 100 kHz (400 kHz may corrupt reads with weak pull-ups),
 dump known-default amp registers (0x17, 0x39, 0x3d, 0x20, 0x21, 0x36,
 0xff) whenever a read completes, and log GPIO27 cfg/io after the reset
 pulse. Verified: applies byte-for-byte, compiles 0/2.
+
+
+0989 CI: run `50306222969` (commit `e2be730`) success on attempt 1.
+Kernel `xnu/out-0989/kernel.development.sweet` sha256
+`1aa862b35aed515ebd03c931e67ee2b8284531214fa113415daa7cb17a6bf715`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio16.img`
+(len 6541312, sha256 `cc49c6a1d99d0e93371882c65d2b14ca00f7a1bde0429786b7615dd04b56da94`)
+with `tmp/build_0989audio.py` (modem4 + `adsp=1`). This boot runs SE1 at
+100 kHz with the pull-up and dumps the MAX98927 register set plus the
+GPIO27 state after reset. boot/userdata untouched.
