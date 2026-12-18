@@ -1882,3 +1882,14 @@ off, so the bus never idles high), log the pin cfg/io readbacks, cap
 diagnostic transfers at 2000 iterations (2 s instead of 20 s on a stuck
 bus), and prefer the AFE combinations that were just accepted. Verified:
 applies byte-for-byte, compiles 0/2.
+
+
+0988 CI: run `50302274505` (commit `ef2293b`) success on attempt 1.
+Kernel `xnu/out-0988/kernel.development.sweet` sha256
+`9a1e7b946d4b0f2e9c7eae1599a243a60177972b0ac6234f8f80db5a11a90629`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio15.img`
+(len 6541312, sha256 `d9316aa5be6697010046d7febba7b022c40eea2af3dd5efcbaf529b153e49ec6`)
+with `tmp/build_0988audio.py` (modem4 + `adsp=1`). This boot tests the SE1
+internal pull-up: if the bus then answers, the amp ID and tone follow; if
+not, the pin cfg/io readbacks decide the next step. boot/userdata
+untouched.
