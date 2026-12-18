@@ -2126,3 +2126,25 @@ cdev. Getting system audio needs the plug-in built with an iOS toolchain
 and installed in the rootfs (outside this kernel repo); no prebuilt
 binary exists in the project. Kernel side is ready (cdev, alias, ring
 mapped, ASM/ADM pump).
+
+
+**0994 boot + rootfs plug-in (2026-12-18): iOS SYSTEM AUDIO WORKS.**
+Installed the compiled HAL plug-in into the iOS root and re-enabled
+VirtualAudio (root image pulled to `tmp/iosroot.img`, repaired with
+fsck (journal), mounted rw in WSL as root, `RedwoodAudio.driver` added,
+`VirtualAudio.plugin` moved back from HAL.disabled, unmounted, fsck OK,
+and only the 71 changed block ranges (607 blocks, 2.5 MB) written back
+to userdata after verifying the read-back md5s against the image). The
+plug-in was built in WSL with the downloaded iPhoneOS16.5 SDK
+(`D:\ios-sdk`), clang 18 targeting arm64-apple-ios16.5 and ld64.lld-18:
+`RedwoodAudio` Mach-O arm64 bundle, 68488 bytes, md5
+`1bfa2e2273f26599d1afac3880035b24` (unsigned; the unsealed root and the
+AMFI stub accepted it). User reports "sonó" (system sounds audible).
+`tmp/logarea28.bin` -> `tmp/audio23-log.txt` (flush #11) confirms:
+`/dev/topaz-audio open` at t=17.5, first `topaz-audio write` at t=59.6,
+`pcm: COPP 0`, `pcm: stream running`, `stream: playing`, then
+`stream: stopped (155648 frames in, 0 dropped)`; further sessions on
+COPP 1 and 2, 405504 frames total, 0 dropped. The chain HAL plug-in ->
+/dev/redwood-audio (cdev alias) -> ring -> ASM/ADM -> PRI MI2S AFE port
+0x1000 -> MAX98937 works. Note: the boot must still carry `adsp=1`
+(current temp images do; the permanent boot cmdline may need it too).
