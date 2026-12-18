@@ -1861,3 +1861,24 @@ user went to sleep after the 0986 boot; next session asks for
 confirmation, boots it, pulls the log (expect amp revision with 0x40,
 the i2s v3/v1 result and the clock variant results), and decides the
 next step. boot/userdata untouched.
+
+
+**0987 boot (2026-12-18): AFE path WORKS; amp still reads 0x00; SE1 bus
+suspect.** audio14 (sha256 `8375bf0d...`) -> `tmp/logarea19.bin` ->
+`tmp/audio14-log.txt` (flush #31), no sound, no panic:
+- AFE: port I2S with **v1 header** `000100ef: result 0` (v3 was result 2);
+  **clock v3** `000100fc: result 0` for IBIT 3.072 MHz attri 1 enable 1
+  (first variant tried); **port start** `000100e5: result 0`. So
+  PRI_MI2S_RX is configured and running on the DSP.
+- Amp: `amp id try 0..5: err 0 val 00` -> `no revision at 0x3a`; all reads
+  "succeed" but return 0x00 (no `0x40` revision bit) and no tone because
+  the amp never came up.
+- `SWEET BATTERY: static fallback, 100% 4200mV`: the battery driver also
+  cannot read its gauge over SE1, so the bus may never have actually
+  worked in this port. The fsa4480 at 0x43 also does not complete.
+Added `xnu/patches/0988-ginkgo-speaker-i2c-pullup.patch`: enable the
+internal pull-up on GPIO4/5 after SE1 init (external pull-up rail may be
+off, so the bus never idles high), log the pin cfg/io readbacks, cap
+diagnostic transfers at 2000 iterations (2 s instead of 20 s on a stuck
+bus), and prefer the AFE combinations that were just accepted. Verified:
+applies byte-for-byte, compiles 0/2.

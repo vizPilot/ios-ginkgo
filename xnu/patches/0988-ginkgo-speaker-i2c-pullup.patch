@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Fri, 18 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0988: ginkgo speaker - SE1 pull-up, short probe timeout
+
+The 0987 boot proved the AFE path: port 0x1000 I2S config with the v1
+header (result 0), MI2S IBIT clock 3.072 MHz with the v3 header (result
+0), port start (result 0).  The amp still reads REV_ID 0x00 on all
+retries while sweet battery falls back to static values: SE1 likely
+never worked because the bus does not idle high (external pull-up rail
+off).  Enable the internal pull-up on GPIO4/5 after init (and log the
+pin cfg/io values), cap diagnostic transfers at 2000 iterations so a
+stuck bus costs 2 s instead of 20 s, and prefer the AFE combinations
+that were accepted.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1592,6 +1592,7 @@
+ extern "C" int sweet_i2c1_read16(uint8_t addr, uint16_t reg, uint8_t *buf, unsigned len);
+ extern "C" int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
+ extern "C" int sweet_i2c1_diag(void);
++extern "C" int sweet_i2c1_set_pullup(int on);
+ 
+ static volatile uint8_t *tlmm_west, *tlmm_east;
+ static int amp_rev = -1, speaker_stage = 7;
+@@ -1890,6 +1891,7 @@
+ 		LOG("t=%u.%03u speaker: i2c1 not ready", T);
+ 		return;
+ 	}
++	(void)sweet_i2c1_set_pullup(1);
+ 	diag = sweet_i2c1_diag();
+ 	LOG("t=%u.%03u speaker: i2c diag %d", T, diag);
+ 	if (diag != EBUSY && speaker_stage >= 2) {
+@@ -1910,11 +1912,11 @@
+ 	tlmm_pin(tlmm_east, 3, 1, true, true);          /* SD1 gpio116 */
+ 	apr_fwk_versions();
+ 	/* the port first, so we learn whether 0x100ef accepts the v3 header */
+-	i2s_ok = afe_i2s_config(true);
+-	LOG("t=%u.%03u speaker: PRI MI2S RX i2s v3: %d", T, i2s_ok);
++	i2s_ok = afe_i2s_config(false);
++	LOG("t=%u.%03u speaker: PRI MI2S RX i2s v1: %d", T, i2s_ok);
+ 	if (!i2s_ok) {
+-		i2s_ok = afe_i2s_config(false);
+-		LOG("t=%u.%03u speaker: PRI MI2S RX i2s v1: %d", T, i2s_ok);
++		i2s_ok = afe_i2s_config(true);
++		LOG("t=%u.%03u speaker: PRI MI2S RX i2s v3: %d", T, i2s_ok);
+ 	}
+ 	/* then the bit clock: variants until one is accepted */
+ 	for (unsigned i = 0; i < sizeof(clks) / sizeof(clks[0]) && !clk_ok; i++) {
+
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -124,7 +124,7 @@
+ 	if (sweet_i2c1_verbose) {
+ 		printf("SWEET I2C1 msg: cmd sent, irq %08x status %08x\n", rd(i2c1_se, SE_IRQ), rd(i2c1_se, SE_STATUS));
+ 	}
+-	for (unsigned i = 0; i < 20000; ++i) {
++	for (unsigned i = 0; i < (sweet_i2c1_verbose ? 2000u : 20000u); ++i) {
+ 		uint32_t irq = rd(i2c1_se, SE_IRQ);
+ 		if (sweet_i2c1_verbose && (i % 2000) == 0) {
+ 			printf("SWEET I2C1 msg: i %u irq %08x status %08x\n", i, irq, rd(i2c1_se, SE_STATUS));
+@@ -233,6 +233,24 @@
+ 	return err;
+ }
+ 
++/* Re-drive the SE1 pin config, optionally with the internal pull-up (weak), for
++ * when the external pull-up rail is not on: the bus then never idles high. */
++int
++sweet_i2c1_set_pullup(int on)
++{
++	if (!i2c1_ready) {
++		return ENXIO;
++	}
++	for (unsigned pin = 4; pin <= 5; ++pin) {
++		uint32_t o = 0x1000u * pin;
++		wr(i2c1_west, o, (rd(i2c1_west, o) & ~0x3ffu) | 0x4u | (on ? 3u : 0u));
++	}
++	printf("SWEET I2C1 pins (pullup %d): gpio4 %08x/%08x gpio5 %08x/%08x\n", on,
++	    rd(i2c1_west, 0x4000), rd(i2c1_west, 0x4004),
++	    rd(i2c1_west, 0x5000), rd(i2c1_west, 0x5004));
++	return 0;
++}
++
+ /* Bus diagnosis without ever blocking on the shared lock: registers first,
+  * then a try-lock address probe with verbose transfer prints. */
+ int
