@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Fri, 18 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0994: ginkgo iOS audio - map the ring as one region
+
+The 0993 boot logged the DSP reply to the ring map: basic rsp 0x10d92
+with status 1 (ADSP_EFAILED).  The vendor header shows ASM_CMD_SHARED_
+MEM_MAP_REGIONS is hdr + {mem_pool_id, num_regions, property_flag} + one
+avs_shared_map_region_payload {addr_lsw, addr_msw, mem_size_bytes} per
+region; asking for 8 regions with a single descriptor is invalid.  The
+ring is physically contiguous, so map it as one region of 32 KiB, the
+same shape that already worked for the 64 KiB test buffer.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -2602,7 +2602,7 @@
+ 	struct {
+ 		uint16_t pool, regions;
+ 		uint32_t flags, lsw, msw, size;
+-	} __attribute__((packed)) req = { ASM_SHMEM_4K_POOL, RING_BYTES / 4096u, 0, 0, 0, RING_BYTES };
++	} __attribute__((packed)) req = { ASM_SHMEM_4K_POOL, 1, 0, 0, 0, RING_BYTES };
+ 	struct apr_answer a;
+ 
+ 	ring_dsp_pa = ring_pa | ((uint64_t)(AUDIO_SID & 0xf) << 32);

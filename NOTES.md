@@ -2066,3 +2066,21 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio20.img`
 with `tmp/build_0993audio.py` (modem4 + `adsp=1`). Boot with UI sounds so a
 daemon writes to the ring; the log shows the ring map reply and the
 stream activity. boot/userdata untouched.
+
+
+**0993 boot (2026-12-18): ring map rejected with ADSP_EFAILED; userland
+plugin located.** audio20 (sha256 `0dbf7aa1...`) -> `tmp/logarea26.bin` ->
+`tmp/audio21-log.txt` (flush #14): `/dev/topaz-audio: ready` and
+`/dev/redwood-audio: ready` (cdev + alias), then `stream: ring map
+failed: rsp 000110e8 8 B: 00010d92 00000001` (status 1 = ADSP_EFAILED).
+Still no `topaz-audio open/write` even after UI interaction.
+The iOS-facing bridge is `userland/audio/audio_plugin.c`
+(RedwoodAudio.driver, a HAL plug-in): it opens `/dev/redwood-audio`
+(ioctl `REDWOOD_AUDIO_SET_VOLUME` = `_IOW('r', 1, ...)`, identical to our
+cdev), writes 16-bit stereo 48 kHz frames and reads `/dev/redwood-mic`;
+`mediaserverd` runs but the plug-in's `redwood: audio:` messages are
+absent, so the plug-in did not start in this boot. The vendor header
+shows the ring map needs one `avs_shared_map_region_payload` per region,
+so `xnu/patches/0994-ginkgo-ios-audio-ring1.patch` maps the contiguous
+32 KiB ring as ONE region (as the working 64 KiB test map). Verified:
+applies byte-for-byte, compiles 0/1.
