@@ -2032,3 +2032,15 @@ stream start, ring pump with write-done flow control (max 6 periods in
 flight) and DSP-read position updates, stop after 500 ms of no writes
 once all sent periods returned. Verified: applies byte-for-byte,
 compiles 0/1.
+
+
+0992 CI: run `50344800615` (commit `0ef0d3f`) success on attempt 1.
+Kernel `xnu/out-0992/kernel.development.sweet` sha256
+`aaf8cc94138283f37d59ff0d55b072e39cfeda1963d99653737c276e3e3122ad`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio19.img`
+(len 6545408, sha256 `2ba0d84491a19e55a160fa50b4e1ddd9c2c42ec34c07a5a01ace5efa12486142`)
+with `tmp/build_0992audio.py` (modem4 + `adsp=1`, stage default 8).
+Next boot: the DTMF and direct PCM tests still run; the ring/cdev
+integration then logs `/dev/topaz-audio open` and `topaz-audio write N`
+if an iOS daemon uses it, and `stream: playing` / `stream: stopped` with
+the pump. boot/userdata untouched.
