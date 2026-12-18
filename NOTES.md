@@ -2096,3 +2096,17 @@ play a real sound (Safari/Photos video, volume keys) so the RedwoodAudio
 HAL plug-in starts I/O and opens /dev/redwood-audio; the log then shows
 `redwood: audio:` messages, `topaz-audio open/write`, `stream: playing`
 and the pump. boot/userdata untouched.
+
+
+**0994 boot (2026-12-18): ring mapped; HAL plug-in absent in the rootfs.**
+audio21 (sha256 `b5a06533...`) -> `tmp/logarea27.bin` ->
+`tmp/audio22-log.txt` (flush #16): `stream: ring pa 7c016000 dsp
+17c016000 handle b0968db8: ready` (the one-region map is accepted), both
+cdev names ready, but after trying to play real sounds there is still no
+`topaz-audio open/write` and no `redwood: audio:` message: the
+RedwoodAudio HAL plug-in (userland/audio/audio_plugin.c) is not running
+from the installed rootfs, so mediaserverd never opens /dev/redwood-audio.
+Kernel side of iOS audio is now complete up to the cdev/ring/DSP pump
+(pending a userland writer); the remaining gap is the rootfs plug-in
+installation, which is outside this kernel repo. boot/userdata
+untouched.
