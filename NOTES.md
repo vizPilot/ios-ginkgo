@@ -1740,3 +1740,18 @@ with `tmp/build_0983audio.py` (modem4 + `adsp=1`). Next boot's log shows
 the SE1 register dump, whether the shared lock is busy, the verbose probe
 phases, and (independently of the amp) the AFE service/port results.
 boot/userdata untouched.
+
+
+**0983 boot (2026-12-17): the TLMM tile was the hang, not I2C.** audio10
+(sha256 `388ffcba...`) -> `tmp/logarea16.bin` -> `tmp/audio10-log.txt`
+(flush #24) stops at `speaker: tlmm mapped`; even the `pins readback`
+line is missing, so the very first TLMM pin access hung the thread.
+Root cause found in `pinctrl-trinket.c`: the pin space is tiled over
+0x400000 with NORTH 0, **WEST +0x100000, SOUTH +0x500000, EAST
++0x900000**. GPIO 27 is WEST (0x51b000) and 113..116 are EAST
+(0xd71000..), so 0979/0981-0983 wrote at the NORTH base and stalled the
+bus. The original `sweet_i2c1_init` WEST writes (0x504000) were correct.
+Added `xnu/patches/0984-ginkgo-speaker-tlmm-tiles.patch`: tile-aware
+`tlmm_pin`, correct tiles for amp reset and MI2S pins, GPIO4/5 mux
+dropped, and pin-config readbacks as checkpoints. Verified: applies
+byte-for-byte, compiles 0/1.

@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0984: ginkgo speaker - TLMM tile offsets for GPIO 27 and MI2S
+
+The 0983 boot stopped right after "speaker: tlmm mapped", before the pin
+readback line: the first TLMM pin access hung.  trinket's pin space is
+split into tiles over 0x400000 (pinctrl-trinket.c): WEST +0x100000,
+SOUTH +0x500000, EAST +0x900000.  GPIO 27 is WEST (0x51b000), GPIO
+113..116 are EAST (0xd71000..0xd74000); accessing them at the NORTH base
+stalls the bus.  Make tlmm_pin tile-aware, use the right tile for the amp
+reset and MI2S pins, and drop the GPIO4/5 mux (sweet_i2c1_init's WEST
+writes were correct).  Read back i2c/amp/mi2s pin configs as checkpoints.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1599,12 +1599,20 @@
+  * 6 amp enable, 7 DTMF tone.  Default 7 (everything).
+  */
+ 
+-/* TLMM config for trinket: mux at bit 2, pull 0, drive 6, output enable 9; IO value bit 1 */
++/*
++ * TLMM config for trinket: mux at bit 2, pull 0, drive 6, output enable 9;
++ * IO value bit 1.  The pin space is split into tiles (pinctrl-trinket.c):
++ * NORTH 0, WEST +0x100000, SOUTH +0x500000, EAST +0x900000 over 0x400000.
++ * GPIO 27 is WEST (0x51b000); 113..116 are EAST (0xd71000..); 4/5 WEST.
++ */
++#define TLMM_WEST   0x00100000u
++#define TLMM_EAST   0x00900000u
++
+ static void
+-tlmm_pin(unsigned n, uint32_t func, bool output, bool high)
++tlmm_pin(uint32_t tile, unsigned n, uint32_t func, bool output, bool high)
+ {
+-	volatile uint32_t *cfg = (volatile uint32_t *)(tlmm + 0x1000u * n);
+-	volatile uint32_t *io = (volatile uint32_t *)(tlmm + 0x1000u * n + 4);
++	volatile uint32_t *cfg = (volatile uint32_t *)(tlmm + tile + 0x1000u * n);
++	volatile uint32_t *io = (volatile uint32_t *)(tlmm + tile + 0x1000u * n + 4);
+ 
+ 	if (tlmm == NULL) {
+ 		return;
+@@ -1785,26 +1793,21 @@
+ 		return;
+ 	}
+ 	LOG("t=%u.%03u speaker: tlmm mapped", T);
+-	/*
+-	 * SE1 pins GPIO4/5: sweet_i2c1_init muxes them at the topaz TLMM WEST
+-	 * base 0x500000, but ginkgo's TLMM is 0x400000.  qup01 is index 1.
+-	 */
+-	tlmm_pin(4, 1, false, false);
+-	tlmm_pin(5, 1, false, false);
+-	LOG("t=%u.%03u speaker: pins readback %08x %08x %08x", T,
+-	    *(volatile uint32_t *)(tlmm + 0x4000), *(volatile uint32_t *)(tlmm + 0x5000),
+-	    *(volatile uint32_t *)(tlmm + 0x1B000));
+ 	if (sweet_i2c1_init() != 0) {
+ 		LOG("t=%u.%03u speaker: i2c1 not ready", T);
+ 		return;
+ 	}
++	LOG("t=%u.%03u speaker: pins readback i2c %08x amp %08x mi2s %08x", T,
++	    *(volatile uint32_t *)(tlmm + TLMM_WEST + 0x4000),
++	    *(volatile uint32_t *)(tlmm + TLMM_WEST + 0x1B000),
++	    *(volatile uint32_t *)(tlmm + TLMM_EAST + 0x71000));
+ 	diag = sweet_i2c1_diag();
+ 	LOG("t=%u.%03u speaker: i2c diag %d", T, diag);
+ 	if (diag == 0 && speaker_stage >= 2) {
+ 		LOG("t=%u.%03u speaker: amp reset low", T);
+-		tlmm_pin(27, 0, true, false);
++		tlmm_pin(TLMM_WEST, 27, 0, true, false);
+ 		IOSleep(1);
+-		tlmm_pin(27, 0, true, true);
++		tlmm_pin(TLMM_WEST, 27, 0, true, true);
+ 		IOSleep(2);
+ 		LOG("t=%u.%03u speaker: amp reset released", T);
+ 		amp_ok = max98927_probe();
+@@ -1812,10 +1815,10 @@
+ 	if (speaker_stage < 4) {
+ 		return;
+ 	}
+-	tlmm_pin(113, 1, true, true);           /* SCK */
+-	tlmm_pin(114, 1, true, true);           /* WS */
+-	tlmm_pin(115, 1, false, false);         /* SD0, input-enable as stock */
+-	tlmm_pin(116, 1, true, true);           /* SD1 */
++	tlmm_pin(TLMM_EAST, 113, 1, true, true);           /* SCK */
++	tlmm_pin(TLMM_EAST, 114, 1, true, true);           /* WS */
++	tlmm_pin(TLMM_EAST, 115, 1, false, false);         /* SD0, input-enable as stock */
++	tlmm_pin(TLMM_EAST, 116, 1, true, true);           /* SD1 */
+ 	apr_fwk_versions();
+ 	if (!afe_param(AFE_SVC_CMD_SET_PARAM, 0, AFE_MODULE_CLOCK_SET, AFE_PARAM_ID_CLOCK_SET, &clk, sizeof(clk))) {
+ 		return;
