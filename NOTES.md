@@ -1776,3 +1776,14 @@ Added `xnu/patches/0985-ginkgo-speaker-tlmm-pages.patch`: map only 4 KiB
 at 0x51b000 (GPIO 27) and 16 KiB at 0xd71000 (GPIO 113..116), with
 tile-local pin indices; no full-range TLMM mapping. Verified: applies
 byte-for-byte, compiles 0/1.
+
+
+0985 CI: run `50191613432` (commit `bd3a0d1`) success on attempt 1.
+Kernel `xnu/out-0985/kernel.development.sweet` sha256
+`86541286adb0470abf97275f18f7798576edc0c28d89c7a43884e032ed36478e`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio12.img`
+(len 6541312, sha256 `38ee1f3b37a2a32f3677c664227f3bce03123a5cbf809935fd16715fb78bd331`)
+with `tmp/build_0985audio.py` (modem4 + `adsp=1`). This boot should reach the
+amp reset and MI2S pins with correctly mapped TLMM pages; the log
+checkpoints will show whether the MAX98927 answers I2C and how far the
+AFE sequence gets. boot/userdata untouched.
