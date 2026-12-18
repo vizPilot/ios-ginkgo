@@ -1893,3 +1893,23 @@ with `tmp/build_0988audio.py` (modem4 + `adsp=1`). This boot tests the SE1
 internal pull-up: if the bus then answers, the amp ID and tone follow; if
 not, the pin cfg/io readbacks decide the next step. boot/userdata
 untouched.
+
+
+**0988 boot (2026-12-18): pull-up alone does not fix the amp reads.**
+audio15 (sha256 `d9316aa5...`) -> `tmp/logarea20.bin` -> `tmp/audio15-log.txt`
+(flush #33):
+- pin cfg readback `gpio4 00000007/00000001 gpio5 00000007/00000001`:
+  function 1 + internal pull-up, and both lines read HIGH, so the bus is
+  not stuck low.
+- fsa4480 probe still NACKs (`probe err 6`).
+- amp: `id try 0..5: err 0 val 00` again; AFE unchanged and still OK
+  (port v1 result 0, clock v3 result 0, port start result 0). No tone
+  (no amp).
+Also resolved the dtbo fragment target from `__fixups__`: fragment@37
+(MAX98927) targets `qupv3_se1_i2c` (0x4a84000) and its reset gpio is the
+`tlmm` phandle, confirming SE1 + GPIO 27. Added
+`xnu/patches/0989-ginkgo-speaker-i2c-100k.patch`: `sweet_i2c1_set_speed`
+and probe SE1 at 100 kHz (400 kHz may corrupt reads with weak pull-ups),
+dump known-default amp registers (0x17, 0x39, 0x3d, 0x20, 0x21, 0x36,
+0xff) whenever a read completes, and log GPIO27 cfg/io after the reset
+pulse. Verified: applies byte-for-byte, compiles 0/2.

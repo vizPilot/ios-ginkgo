@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Fri, 18 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0989: ginkgo speaker - 100 kHz SE1 and amp register dump
+
+The 0988 boot showed the amp ACKs at 0x3a but REV_ID and the vendor retry
+all return 0x00, while the fsa4480 NACKs and SE1 lines read high.  With
+the external pull-up rail possibly off, 400 kHz is too fast for the weak
+internal pull-up, so add sweet_i2c1_set_speed() and run the probe at
+100 kHz (Linux geni_i2c_clk_map values).  Also dump known-default
+MAX98927 registers (0x17 PIN_CFG 0x55, 0x39, 0x3d, 0x20, 0x21, 0x36,
+0xff) whenever a read completes, and log the GPIO 27 cfg/io after the
+reset pulse, so the next log shows whether the amp is really answering
+or the data path is corrupt.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1593,6 +1593,7 @@
+ extern "C" int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
+ extern "C" int sweet_i2c1_diag(void);
+ extern "C" int sweet_i2c1_set_pullup(int on);
++extern "C" int sweet_i2c1_set_speed(int khz);
+ 
+ static volatile uint8_t *tlmm_west, *tlmm_east;
+ static int amp_rev = -1, speaker_stage = 7;
+@@ -1824,6 +1825,14 @@
+ 			IOSleep(retry_ms[i]);
+ 		}
+ 	}
++	if (err == 0) {
++		static const uint16_t regs[] = { 0x0017, 0x0039, 0x003D, 0x0020, 0x0021, 0x0036, 0x00FF };
++		for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
++			uint8_t r = 0;
++			int e = sweet_i2c1_read16(MAX98927_ADDR, regs[i], &r, 1);
++			LOG("t=%u.%03u amp: reg %04x = %02x (err %d)", T, regs[i], r, e);
++		}
++	}
+ 	if (err != 0 || (v & 0x40) == 0) {
+ 		LOG("t=%u.%03u amp: no revision at 0x%02x (read %02x)", T, MAX98927_ADDR, v);
+ 		return false;
+@@ -1892,6 +1901,8 @@
+ 		return;
+ 	}
+ 	(void)sweet_i2c1_set_pullup(1);
++	(void)sweet_i2c1_set_speed(100);
++	LOG("t=%u.%03u speaker: i2c 100 kHz", T);
+ 	diag = sweet_i2c1_diag();
+ 	LOG("t=%u.%03u speaker: i2c diag %d", T, diag);
+ 	if (diag != EBUSY && speaker_stage >= 2) {
+@@ -1900,7 +1911,8 @@
+ 		IOSleep(1);
+ 		tlmm_pin(tlmm_west, 0, 0, true, true);
+ 		IOSleep(5);
+-		LOG("t=%u.%03u speaker: amp reset released", T);
++		LOG("t=%u.%03u speaker: amp reset released (gpio27 cfg %08x io %08x)", T,
++		    *(volatile uint32_t *)tlmm_west, *(volatile uint32_t *)(tlmm_west + 4));
+ 		amp_ok = max98927_probe();
+ 	}
+ 	if (speaker_stage < 4) {
+
+--- a/bsd/dev/sweet_i2c1.c
++++ b/bsd/dev/sweet_i2c1.c
+@@ -233,6 +233,24 @@
+ 	return err;
+ }
+ 
++/* Bus speed (kHz).  The init programs 400 kHz; 100 kHz is safer with weak
++ * pull-ups.  Values from Linux i2c-qcom-geni.c geni_i2c_clk_map. */
++int
++sweet_i2c1_set_speed(int khz)
++{
++	if (!i2c1_ready) {
++		return ENXIO;
++	}
++	if (khz == 100) {
++		wr(i2c1_se, SE_MCLK, (7u << 4) | 1u);
++		wr(i2c1_se, SE_SCL, (10u << 20) | (11u << 10) | 26u);
++	} else {
++		wr(i2c1_se, SE_MCLK, (2u << 4) | 1u);
++		wr(i2c1_se, SE_SCL, (5u << 20) | (11u << 10) | 22u);
++	}
++	return 0;
++}
++
+ /* Re-drive the SE1 pin config, optionally with the internal pull-up (weak), for
+  * when the external pull-up rail is not on: the bus then never idles high. */
+ int
