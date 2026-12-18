@@ -1923,3 +1923,23 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio16.img`
 with `tmp/build_0989audio.py` (modem4 + `adsp=1`). This boot runs SE1 at
 100 kHz with the pull-up and dumps the MAX98927 register set plus the
 GPIO27 state after reset. boot/userdata untouched.
+
+
+**0989 boot (2026-12-18): SE1 works; the amp is a MAX98937.** audio16
+(sha256 `cc49c6a1...`) -> `tmp/logarea21.bin` -> `tmp/audio16-log.txt`
+(flush #25):
+- `amp reset released (gpio27 cfg 000002c0 io 00000003)`: GPIO 27 is
+  driven high, output enabled.
+- 100 kHz SE1 reads: `reg 0017 = 55` (exact PIN_CFG default),
+  `0039 = 81`, `003d = 03`, `0020 = 00`, `0021 = 00`, `0036 = 40`,
+  `00ff = 00`; `REV_ID 01ff` stays 0x00. The I2C data path is real.
+- The vendor driver checks a second ID for the MAX98937 at **0x0600**;
+  0x3d = 0x03 and 0x20/0x21 = 0x00 match exactly what its MAX98937 common
+  map programs (the 98927 map differs), so the chip is a MAX98937 with
+  state left from Android.
+- AFE again fully accepted (port v1, clock v3, start).
+Added `xnu/patches/0990-ginkgo-speaker-max98937.patch`: read both IDs,
+pick the family, write the matching vendor mono channel map + common map,
+program the DAI by read-modify-write (slave, 32-bit slots, 48 kHz,
+64 BCLK/LRCLK), and enable by family (0x39/0x500 vs 0x3a/0xff) before
+the DTMF tone. Verified: applies byte-for-byte, compiles 0/1.

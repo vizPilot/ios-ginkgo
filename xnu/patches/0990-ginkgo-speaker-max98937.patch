@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Fri, 18 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0990: ginkgo speaker - identify MAX98937 by 0x600, vendor tables
+
+The 0989 boot showed SE1 works: GPIO 27 is driven high (cfg 0x2c0, io 3)
+and MAX98927 registers read back real data (0x17 = 0x55 default, 0x36 =
+0x40, 0x39 = 0x81), but REV_ID 0x1ff is 0x00.  The vendor driver also
+detects a MAX98937 whose REV_ID is 0x0600, and the observed 0x3d = 0x03
+and 0x20/0x21 = 0x00 match exactly the values its common map programs.
+Read both IDs, pick the family, write the matching vendor mono channel
+map + common map, then program the DAI with read-modify-write (slave,
+32-bit slots, 48 kHz, 64 BCLK/LRCLK).  Enable and tone branch by family
+(0x39/0x500 for 98937, 0x3a/0xff for 98927).
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1596,6 +1596,7 @@
+ extern "C" int sweet_i2c1_set_speed(int khz);
+ 
+ static volatile uint8_t *tlmm_west, *tlmm_east;
++static bool amp_is_937;
+ static int amp_rev = -1, speaker_stage = 7;
+ static bool speaker_done;
+ static uint32_t afe_last_status = 0xFFFFFFFFu;
+@@ -1785,16 +1786,27 @@
+ }
+ 
+ static bool
++max98927_rmw(uint16_t reg, uint8_t mask, uint8_t val)
++{
++	uint8_t v;
++
++	if (!max98927_rd(reg, &v)) {
++		return false;
++	}
++	return max98927_wr(reg, (uint8_t)((v & ~mask) | (val & mask)));
++}
++
++static bool
+ max98927_probe(void)
+ {
+-	/* vendor max98937.c: mono channel map, then the common map */
++	/* max98927: mono channel map + common map (vendor max98937.c) */
+ 	static const struct {
+ 		uint16_t reg;
+ 		uint8_t val;
+-	} chan[] = {
++	} chan927[] = {
+ 		{ 0x0041, 0x01 }, { 0x001E, 0x01 }, { 0x0018, 0x03 }, { 0x001A, 0x03 },
+ 		{ 0x001C, 0xFC }, { 0x0025, 0x80 }, { 0x0026, 0x01 },
+-	}, common[] = {
++	}, common927[] = {
+ 		{ 0x0053, 0x00 }, { 0x0055, 0x00 }, { 0x0072, 0x14 }, { 0x0073, 0x00 },
+ 		{ 0x0074, 0x0C }, { 0x0075, 0x00 }, { 0x0076, 0x10 }, { 0x0077, 0x00 },
+ 		{ 0x0078, 0x0C }, { 0x0079, 0x00 }, { 0x007A, 0x0C }, { 0x007B, 0x06 },
+@@ -1807,49 +1819,101 @@
+ 		{ 0x003C, 0x05 }, { 0x003D, 0x85 }, { 0x0040, 0x1C }, { 0x0042, 0x3E },
+ 		{ 0x0044, 0x00 }, { 0x0045, 0x00 }, { 0x0016, 0x00 }, { 0x0082, 0x0C },
+ 		{ 0x0086, 0x01 }, { 0x0052, 0x00 },
+-		/* DAI: I2S slave, 32-bit slots (vendor maps 24-bit to 32), 48 kHz, 64 BCLK/LRCLK */
+-		{ 0x0021, 0x00 }, { 0x0020, 0xC0 }, { 0x0023, 0x08 }, { 0x0024, 0x88 },
+-		{ 0x0022, 0x24 },
++	};
++	/* max98937: mono channel map + common map (vendor max98937.c) */
++	static const struct {
++		uint16_t reg;
++		uint8_t val;
++	} chan937[] = {
++		{ 0x0040, 0x01 }, { 0x001E, 0x01 }, { 0x0018, 0x03 }, { 0x001A, 0x03 },
++		{ 0x001C, 0xFC }, { 0x0028, 0x80 }, { 0x0029, 0x01 },
++	}, common937[] = {
++		{ 0x0011, 0x03 }, { 0x0053, 0x00 }, { 0x0055, 0x00 }, { 0x005E, 0x16 },
++		{ 0x005F, 0x00 }, { 0x0060, 0x0C }, { 0x0061, 0x0C }, { 0x0062, 0x12 },
++		{ 0x0063, 0x00 }, { 0x0064, 0x0C }, { 0x0065, 0x0C }, { 0x0066, 0x0E },
++		{ 0x0067, 0x03 }, { 0x0068, 0x18 }, { 0x0069, 0x18 }, { 0x006A, 0x0A },
++		{ 0x006B, 0x00 }, { 0x006C, 0x80 }, { 0x006D, 0x00 }, { 0x005A, 0x00 },
++		{ 0x005B, 0x00 }, { 0x005C, 0x1F }, { 0x005D, 0x00 }, { 0x0042, 0x07 },
++		{ 0x0014, 0x75 }, { 0x0015, 0x8C }, { 0x0017, 0x55 }, { 0x003E, 0xF7 },
++		{ 0x0023, 0x40 }, { 0x003A, 0x00 }, { 0x001B, 0x00 }, { 0x0019, 0x00 },
++		{ 0x001F, 0x03 }, { 0x001D, 0xFF }, { 0x003D, 0x03 }, { 0x0035, 0x00 },
++		{ 0x0036, 0x38 }, { 0x0037, 0x0F }, { 0x003B, 0x55 }, { 0x003C, 0xA0 },
++		{ 0x003F, 0x1C }, { 0x0041, 0x40 }, { 0x0043, 0x00 }, { 0x0044, 0xFF },
++		{ 0x0016, 0x08 }, { 0x0073, 0x0F }, { 0x0077, 0x01 }, { 0x0052, 0x02 },
++		{ 0x0020, 0x00 }, { 0x0021, 0x00 }, { 0x0022, 0x00 }, { 0x004E, 0x10 },
++		{ 0x0079, 0x45 }, { 0x007A, 0x2B }, { 0x007B, 0x04 },
+ 	};
+ 	static const unsigned retry_ms[] = { 10, 20, 30, 40, 50 };
+-	uint8_t v = 0;
++	uint8_t id1ff = 0, id600 = 0;
+ 	int err = -1;
+ 
++	/* both families keep their revision at a different place */
+ 	for (unsigned i = 0; i <= sizeof(retry_ms) / sizeof(retry_ms[0]); i++) {
+-		err = sweet_i2c1_read16(MAX98927_ADDR, MAX98927_REV_ID, &v, 1);
+-		LOG("t=%u.%03u speaker: amp id try %u: err %d val %02x", T, i, err, v);
+-		if (err == 0 && (v & 0x40) != 0) {
++		err = sweet_i2c1_read16(MAX98927_ADDR, 0x01FF, &id1ff, 1);
++		int err2 = sweet_i2c1_read16(MAX98927_ADDR, 0x0600, &id600, 1);
++		LOG("t=%u.%03u speaker: amp id try %u: 1ff %02x (%d) 600 %02x (%d)", T, i, id1ff, err, id600, err2);
++		if (err == 0 && err2 == 0 && ((id1ff & 0x40) || (id600 & 0x40))) {
+ 			break;
+ 		}
+ 		if (i < sizeof(retry_ms) / sizeof(retry_ms[0])) {
+ 			IOSleep(retry_ms[i]);
+ 		}
+ 	}
+-	if (err == 0) {
+-		static const uint16_t regs[] = { 0x0017, 0x0039, 0x003D, 0x0020, 0x0021, 0x0036, 0x00FF };
+-		for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
+-			uint8_t r = 0;
+-			int e = sweet_i2c1_read16(MAX98927_ADDR, regs[i], &r, 1);
+-			LOG("t=%u.%03u amp: reg %04x = %02x (err %d)", T, regs[i], r, e);
+-		}
+-	}
+-	if (err != 0 || (v & 0x40) == 0) {
+-		LOG("t=%u.%03u amp: no revision at 0x%02x (read %02x)", T, MAX98927_ADDR, v);
++	if (id600 & 0x40) {
++		amp_is_937 = true;
++	} else if (id1ff & 0x40) {
++		amp_is_937 = false;
++	} else {
++		LOG("t=%u.%03u amp: no revision (1ff %02x, 600 %02x)", T, id1ff, id600);
+ 		return false;
+ 	}
+-	amp_rev = v;
+-	LOG("t=%u.%03u amp: MAX98927 revision %02x at i2c 0x%02x", T, v, MAX98927_ADDR);
+-	for (unsigned i = 0; i < sizeof(chan) / sizeof(chan[0]); i++) {
+-		if (!max98927_wr(chan[i].reg, chan[i].val)) {
++	amp_rev = amp_is_937 ? id600 : id1ff;
++	LOG("t=%u.%03u amp: %s revision %02x at i2c 0x%02x", T, amp_is_937 ? "MAX98937" : "MAX98927", amp_rev,
++	    MAX98927_ADDR);
++	if (amp_is_937) {
++		for (unsigned i = 0; i < sizeof(chan937) / sizeof(chan937[0]); i++) {
++			if (!max98927_wr(chan937[i].reg, chan937[i].val)) {
++				return false;
++			}
++		}
++		for (unsigned i = 0; i < sizeof(common937) / sizeof(common937[0]); i++) {
++			if (!max98927_wr(common937[i].reg, common937[i].val)) {
++				return false;
++			}
++		}
++		/* DAI: I2S slave, 32-bit slots, 48 kHz, 64 BCLK/LRCLK */
++		if (!max98927_rmw(0x0024, 0x03, 0x00) ||
++		    !max98927_rmw(0x0023, 0xC0, 0xC0) ||
++		    !max98927_rmw(0x0023, 0x38, 0x00) ||
++		    !max98927_rmw(0x0025, 0x0F, 0x04) ||
++		    !max98927_rmw(0x0026, 0x0F, 0x08) ||
++		    !max98927_rmw(0x0027, 0xF0, 0x80) ||
++		    !max98927_rmw(0x0027, 0x0F, 0x08)) {
+ 			return false;
+ 		}
+-	}
+-	for (unsigned i = 0; i < sizeof(common) / sizeof(common[0]); i++) {
+-		if (!max98927_wr(common[i].reg, common[i].val)) {
++	} else {
++		for (unsigned i = 0; i < sizeof(chan927) / sizeof(chan927[0]); i++) {
++			if (!max98927_wr(chan927[i].reg, chan927[i].val)) {
++				return false;
++			}
++		}
++		for (unsigned i = 0; i < sizeof(common927) / sizeof(common927[0]); i++) {
++			if (!max98927_wr(common927[i].reg, common927[i].val)) {
++				return false;
++			}
++		}
++		if (!max98927_rmw(0x0021, 0x03, 0x00) ||
++		    !max98927_rmw(0x0020, 0xC0, 0xC0) ||
++		    !max98927_rmw(0x0022, 0x0F, 0x04)) {
+ 			return false;
+ 		}
+ 	}
+-	LOG("t=%u.%03u amp: configured (vendor maps, 64 fs 32-bit slots)", T);
++	{
++		uint8_t v23 = 0, v25 = 0;
++		(void)max98927_rd(0x0023, &v23);
++		(void)max98927_rd(0x0025, &v25);
++		LOG("t=%u.%03u amp: configured (%s, 23 %02x 25 %02x)", T, amp_is_937 ? "937" : "927", v23, v25);
++	}
+ 	return true;
+ }
+ 
+@@ -1950,7 +2014,11 @@
+ 	if (speaker_stage < 6) {
+ 		return;
+ 	}
+-	if (!max98927_wr(0x003A, 0x01) || !max98927_wr(0x00FF, 0x01)) {
++	if (amp_is_937) {
++		if (!max98927_rmw(0x0039, 0x01, 0x01) || !max98927_rmw(0x0500, 0x01, 0x01)) {
++			return;
++		}
++	} else if (!max98927_wr(0x003A, 0x01) || !max98927_wr(0x00FF, 0x01)) {
+ 		return;
+ 	}
+ 	LOG("t=%u.%03u speaker: amp enabled", T);
