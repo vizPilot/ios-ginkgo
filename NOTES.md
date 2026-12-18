@@ -1849,3 +1849,15 @@ the port first (v3 then v1) and then tries clock variants
 (IBIT/EBIT, attri 1/4, enable 1/0, v3/v1), logging every result.
 Verified: applies byte-for-byte, compiles 0/1. User went to sleep after
 the 0986 boot; audio14 is built and ready for the next confirmed boot.
+
+
+0987 CI: run `50201282849` (commit `69c7105`) success on attempt 1.
+Kernel `xnu/out-0987/kernel.development.sweet` sha256
+`f89df1fc705e1b733c2871e56b1863edd20ee0b54d662c6fa7de985333d46347`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio14.img`
+(len 6541312, sha256 `8375bf0d0e11bc16f1cace74c81f94889c5f3406260adfb031d18b1b561ebbdc`)
+with `tmp/build_0987audio.py` (modem4 + `adsp=1`). READY, NOT BOOTED: the
+user went to sleep after the 0986 boot; next session asks for
+confirmation, boots it, pulls the log (expect amp revision with 0x40,
+the i2s v3/v1 result and the clock variant results), and decides the
+next step. boot/userdata untouched.
