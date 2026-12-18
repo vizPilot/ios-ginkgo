@@ -2110,3 +2110,19 @@ Kernel side of iOS audio is now complete up to the cdev/ring/DSP pump
 (pending a userland writer); the remaining gap is the rootfs plug-in
 installation, which is outside this kernel repo. boot/userdata
 untouched.
+
+
+**Rootfs/HAL check (2026-12-18): RedwoodAudio HAL plug-in is NOT installed.**
+On-device scan of the 16 GiB HFSX iOS root at userdata[0] (recovery dd +
+grep; note busybox dd rejects `bs=1M`, use numeric sizes):
+`AudioServerPlugIn` 276, `CoreAudio` 1983, `VirtualAudio` 592,
+`redwood-audio` 46, `topaz-audio` 36, and **`RedwoodAudio` 0**. All
+Redwood tokens found are kernelcache strings (RedwoodGPU, RedwoodWLAN,
+redwood-audio...): the HAL plug-in from `userland/audio/audio_plugin.c`
+is not in the rootfs, and `tools/sweet-root-tweaks.py` moves Apple's
+`VirtualAudio.plugin` to `HAL.disabled`, so iOS has no audio device that
+would ever open /dev/redwood-audio. This is why no daemon touched the
+cdev. Getting system audio needs the plug-in built with an iOS toolchain
+and installed in the rootfs (outside this kernel repo); no prebuilt
+binary exists in the project. Kernel side is ready (cdev, alias, ring
+mapped, ASM/ADM pump).
