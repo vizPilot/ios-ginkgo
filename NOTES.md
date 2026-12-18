@@ -2084,3 +2084,15 @@ shows the ring map needs one `avs_shared_map_region_payload` per region,
 so `xnu/patches/0994-ginkgo-ios-audio-ring1.patch` maps the contiguous
 32 KiB ring as ONE region (as the working 64 KiB test map). Verified:
 applies byte-for-byte, compiles 0/1.
+
+
+0994 CI: run `50353866392` (commit `3dc6ead`) success on attempt 1.
+Kernel `xnu/out-0994/kernel.development.sweet` sha256
+`4d1cc618c5567e12512fe190fc67f2122717be128eb3ee2a26a56c88981a4aa4`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio21.img`
+(len 6545408, sha256 `b5a06533d2470c885a79e0e4e5c428fcf1f4a42853468cbbacc8e923c2959de9`)
+with `tmp/build_0994audio.py` (modem4 + `adsp=1`). During this boot try to
+play a real sound (Safari/Photos video, volume keys) so the RedwoodAudio
+HAL plug-in starts I/O and opens /dev/redwood-audio; the log then shows
+`redwood: audio:` messages, `topaz-audio open/write`, `stream: playing`
+and the pump. boot/userdata untouched.
