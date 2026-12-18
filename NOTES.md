@@ -1943,3 +1943,14 @@ pick the family, write the matching vendor mono channel map + common map,
 program the DAI by read-modify-write (slave, 32-bit slots, 48 kHz,
 64 BCLK/LRCLK), and enable by family (0x39/0x500 vs 0x3a/0xff) before
 the DTMF tone. Verified: applies byte-for-byte, compiles 0/1.
+
+
+0990 CI: run `50309052223` (commit `857bb0b`) success on attempt 1.
+Kernel `xnu/out-0990/kernel.development.sweet` sha256
+`34cf1e1b41a00d7d17ba63db25ad335ae80fb0885038d57ab52c2137e3df1299`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio17.img`
+(len 6545408, sha256 `6b94cb235ec04efe95103a3341c4cbe1a307857eb6451849d47a4f5269b1e2fb`)
+with `tmp/build_0990audio.py` (modem4 + `adsp=1`). If the MAX98937 path
+is right, this boot enables the amp and plays the 300 ms DTMF tone; the
+log shows the family chosen, the DAI readbacks, the enable writes and
+the tone result. boot/userdata untouched.
