@@ -1,0 +1,255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Fri, 18 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0991: ginkgo speaker - PCM playback through ASM and ADM
+
+The 0990 boot produced the first speaker sound (AFE DTMF tone) after the
+MAX98937 was identified at 0x600 and enabled.  This adds the real PCM
+path so arbitrary audio can be played: keep the mapped ASM buffer,
+fill it with a 1 kHz -20 dBFS 16-bit stereo sine, clean the caches, open
+an ADM playback COPP to AFE port 0x1000 (APR port 0x1000), open the ASM
+write stream on session 1/stream 1 (APR port 0x101), map session 1 to the
+COPP, set the multi-channel PCM format, run, and queue 16 x 4 KiB write
+commands without waiting (write-done events are counted in the APR
+receiver).  New stage spk=8 (default); spk=7 stops after the DTMF tone.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1342,6 +1342,7 @@
+ static struct apr_answer apr_ans;
+ static uint32_t apr_next_token = 1, apr_waited_token, apr_state = 0xFFFFFFFFu;
+ static uint32_t apr_asks, apr_rx_pkts, apr_tx_pkts;
++static uint32_t pcm_writes_done;
+ static unsigned apr_last_ask;
+ static bool apr_versions_done;
+ 
+@@ -1358,6 +1359,9 @@
+ 		return;
+ 	}
+ 	memcpy(&h, data, sizeof(h));
++	if (h.opcode == 0x00010D99u) {
++		pcm_writes_done++;          /* ASM_DATA_EVENT_WRITE_DONE_V2 */
++	}
+ 	hlen = ((h.field >> 4) & 0xF) * 4;
+ 	if (hlen < sizeof(h) || hlen > len || h.size < hlen) {
+ 		LOG("t=%u.%03u apr: bad header field %x size %u in %u B", T, h.field, h.size, len);
+@@ -1486,6 +1490,9 @@
+ 
+ static uint32_t asm_map_handle, asm_map_status = 0xFFFFFFFFu;
+ static bool asm_map_done;
++static uint8_t *asm_buf;
++static uint64_t asm_dsp_pa;
++static bool speaker_ready;
+ 
+ static void
+ apr_asm_map_once(void)
+@@ -1543,6 +1550,8 @@
+ 	}
+ 	if (a.opcode == ASM_CMDRSP_SHARED_MEM_MAP_REGIONS && a.length >= 4) {
+ 		asm_map_handle = a.words[0];
++		asm_buf = buf;
++		asm_dsp_pa = dsp_pa;
+ 		asm_map_status = 0;
+ 		LOG("t=%u.%03u *** ASM shared mem mapped: handle %08x (sid %x mask %x, pa %llx) ***", T, asm_map_handle,
+ 		    AUDIO_SID, AUDIO_SID_MASK, dsp_pa);
+@@ -1946,8 +1955,8 @@
+ 	}
+ 	speaker_done = true;
+ 	(void)PE_parse_boot_argn("spk", &speaker_stage, sizeof(speaker_stage));
+-	if (speaker_stage < 0 || speaker_stage > 7) {
+-		speaker_stage = 7;
++	if (speaker_stage < 0 || speaker_stage > 8) {
++		speaker_stage = 8;
+ 	}
+ 	LOG("t=%u.%03u speaker: stage %d", T, speaker_stage);
+ 	if (speaker_stage < 1) {
+@@ -2026,6 +2035,181 @@
+ 		return;
+ 	}
+ 	(void)afe_dtmf();
++	if (speaker_stage < 8) {
++		return;
++	}
++	speaker_ready = true;
++}
++
++/* ---------------------------------------------------------------- PCM playback (ASM stream -> ADM COPP -> AFE port) */
++
++#define APR_SVC_ADM                         8
++#define ASM_PORT_STREAM                     0x101u     /* session 1, stream 1 */
++#define ADM_CMD_DEVICE_OPEN_V5             0x00010326u
++#define ADM_CMDRSP_DEVICE_OPEN_V5          0x00010329u
++#define ADM_CMD_MATRIX_MAP_ROUTINGS_V5     0x00010325u
++#define ADM_TOPOLOGY_NONE                 0x00010312u
++#define ASM_STREAM_CMD_OPEN_WRITE_V3       0x00010DB3u
++#define ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2   0x00010D98u
++#define ASM_SESSION_CMD_RUN_V2            0x00010DAAu
++#define ASM_DATA_CMD_WRITE_V2             0x00010DABu
++#define ASM_STREAM_POSTPROCOPO_ID_NONE     0x00010C68u
++#define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2 0x00010DA5u
++#define ADM_MATRIX_ID_AUDIO_RX             0u
++#define ADM_PATH_PLAYBACK                 1u
++#define PCM_CHANNEL_FL                    1u
++#define PCM_CHANNEL_FR                    2u
++#define PCM_PERIOD                        4096u
++#define PCM_PERIODS                       16u
++
++/* 1 kHz at 48 kHz, -20 dBFS (peak 3277): one cycle */
++static const int16_t pcm_tone[48] = {
++	0, 428, 848, 1254, 1638, 1995, 2317, 2600, 2838, 3028, 3165, 3249,
++	3277, 3249, 3165, 3028, 2838, 2600, 2317, 1995, 1638, 1254, 848, 428,
++	0, -428, -848, -1254, -1638, -1995, -2317, -2600, -2838, -3028, -3165, -3249,
++	-3277, -3249, -3165, -3028, -2838, -2600, -2317, -1995, -1638, -1254, -848, -428,
++};
++
++static void
++pcm_cache_clean(void *p, uint32_t len)
++{
++	uintptr_t a = (uintptr_t)p & ~63ull, e = ((uintptr_t)p + len + 63) & ~63ull;
++
++	for (; a < e; a += 64) {
++		__asm__ volatile("dc civac, %0" : : "r"(a));
++	}
++	__asm__ volatile("dsb sy" : : : "memory");
++}
++
++/* Send without waiting for the reply (write-done events are counted in apr_rx). */
++static bool
++apr_send_only(uint8_t svc, uint16_t port, uint32_t opcode, const void *payload, uint32_t len, uint32_t token)
++{
++	uint8_t pkt[sizeof(struct apr_hdr) + 64];
++	struct apr_hdr *h = (struct apr_hdr *)pkt;
++
++	if (len > 64 || !glink_chan_up(ACHAN)) {
++		return false;
++	}
++	bzero(pkt, sizeof(pkt));
++	h->field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD, sizeof(*h));
++	h->size = (uint16_t)(sizeof(*h) + len);
++	h->src_svc = svc;
++	h->src_domain = APR_DOMAIN_APPS;
++	h->src_port = port;
++	h->dst_svc = svc;
++	h->dst_domain = APR_DOMAIN_ADSP;
++	h->dst_port = port;
++	h->token = token;
++	h->opcode = opcode;
++	if (len != 0) {
++		memcpy(pkt + sizeof(*h), payload, len);
++	}
++	if (!glink_send(ACHAN, pkt, sizeof(*h) + len)) {
++		return false;
++	}
++	apr_tx_pkts++;
++	return true;
++}
++
++static bool
++adm_call(uint32_t opcode, const void *p, uint32_t n, struct apr_answer *a)
++{
++	return apr_call(APR_SVC_ADM, AFE_PORT_PRI_MI2S_RX, opcode, p, n, 1000, a);
++}
++
++static bool
++asm_call(uint32_t opcode, const void *p, uint32_t n, struct apr_answer *a)
++{
++	return apr_call(APR_SVC_ASM, ASM_PORT_STREAM, opcode, p, n, 2000, a);
++}
++
++static void
++apr_pcm_once(void)
++{
++	struct {
++		uint16_t flags, mode, endpoint1, endpoint2;
++		uint32_t topology;
++		uint16_t channels, bits;
++		uint32_t rate;
++		uint8_t map[8];
++	} __attribute__((packed)) open = { 0, ADM_PATH_PLAYBACK, AFE_PORT_PRI_MI2S_RX, 0xFFFF, ADM_TOPOLOGY_NONE,
++	                                  2, 24, 48000, { PCM_CHANNEL_FL, PCM_CHANNEL_FR } };
++	struct {
++		uint32_t matrix, sessions;
++		uint16_t session, copps;
++		uint32_t copp;
++	} __attribute__((packed)) route = { ADM_MATRIX_ID_AUDIO_RX, 1, 1, 1, 0 };
++	struct {
++		uint32_t flags;
++		uint16_t sink, bits;
++		uint32_t topology, format;
++	} __attribute__((packed)) openw = { 0, 0, 16, ASM_STREAM_POSTPROCOPO_ID_NONE, ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2 };
++	struct {
++		uint32_t size;
++		uint16_t channels, bits;
++		uint32_t rate;
++		uint16_t is_signed, reserved;
++		uint8_t map[8];
++	} __attribute__((packed)) format = { 20, 2, 16, 48000, 1, 0, { PCM_CHANNEL_FL, PCM_CHANNEL_FR } };
++	uint32_t run[3] = { 0, 0, 0 };
++	struct apr_answer a;
++	uint32_t copp;
++	int16_t *samples = (int16_t *)asm_buf;
++
++	if (!speaker_ready || asm_buf == NULL) {
++		return;
++	}
++	speaker_ready = false;
++	for (uint32_t i = 0; i < AUDIO_BUF_BYTES / 4; i++) {
++		samples[2 * i] = pcm_tone[i % 48];
++		samples[2 * i + 1] = pcm_tone[i % 48];
++	}
++	pcm_cache_clean(asm_buf, AUDIO_BUF_BYTES);
++	LOG("t=%u.%03u pcm: buffer filled, ADM open", T);
++	if (!adm_call(ADM_CMD_DEVICE_OPEN_V5, &open, sizeof(open), &a) || a.opcode != ADM_CMDRSP_DEVICE_OPEN_V5) {
++		LOG("t=%u.%03u pcm: ADM open failed %08x", T, a.opcode);
++		return;
++	}
++	if (a.words[0] != 0) {
++		LOG("t=%u.%03u pcm: ADM open status %u", T, a.words[0]);
++		return;
++	}
++	copp = a.words[1] & 0xFFFFu;
++	LOG("t=%u.%03u pcm: COPP %u", T, copp);
++	route.copp = copp;
++	if (!asm_call(ASM_STREAM_CMD_OPEN_WRITE_V3, &openw, sizeof(openw), &a)) {
++		LOG("t=%u.%03u pcm: ASM open failed", T);
++		return;
++	}
++	if (!adm_call(ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), &a)) {
++		LOG("t=%u.%03u pcm: matrix map failed", T);
++		return;
++	}
++	if (!asm_call(ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2, &format, sizeof(format), &a)) {
++		LOG("t=%u.%03u pcm: format failed", T);
++		return;
++	}
++	if (!asm_call(ASM_SESSION_CMD_RUN_V2, run, sizeof(run), &a)) {
++		LOG("t=%u.%03u pcm: run failed", T);
++		return;
++	}
++	LOG("t=%u.%03u pcm: stream running, %u periods", T, PCM_PERIODS);
++	pcm_writes_done = 0;
++	for (uint32_t i = 0; i < PCM_PERIODS; i++) {
++		struct {
++			uint32_t addr_lsw, addr_msw, map_handle, size, seq, ts_lsw, ts_msw, flags;
++		} __attribute__((packed)) wr = {
++			(uint32_t)(asm_dsp_pa + PCM_PERIOD * i), (uint32_t)((asm_dsp_pa + PCM_PERIOD * i) >> 32),
++			asm_map_handle, PCM_PERIOD, i, 0, 0, 0
++		};
++		if (!apr_send_only(APR_SVC_ASM, ASM_PORT_STREAM, ASM_DATA_CMD_WRITE_V2, &wr, sizeof(wr), 0x80000000u | i)) {
++			LOG("t=%u.%03u pcm: write %u not sent", T, i);
++			break;
++		}
++	}
++	IOSleep(500);
++	LOG("t=%u.%03u pcm: %u of %u writes done", T, pcm_writes_done, PCM_PERIODS);
+ }
+ 
+ /* ---------------------------------------------------------------- codec (WCD937x AUX + sia8159) */
+@@ -2646,6 +2830,7 @@
+ 		apr_poll();
+ 		apr_asm_map_once();
+ 		apr_speaker_once();
++		apr_pcm_once();
+ 		if (*adsp_state & 1) {
+ 			LOG("t=%u.%03u *** ADSP FATAL (slave-kernel %08x) ***", T, *adsp_state);
+ 			crash_reason();

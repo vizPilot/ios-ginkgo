@@ -1972,3 +1972,17 @@ init, PRI_MI2S AFE port and the AFE tone generator all work. Next steps:
 longer/louder tone if wanted, then a real PCM path (ASM stream + ADM
 routing to port 0x1000) and hooking it to the iOS audio stack; mic and
 Wi-Fi remain.
+
+
+**0991 (2026-12-18): real PCM path over ASM/ADM.** Added
+`xnu/patches/0991-ginkgo-speaker-pcm-asm-adm.patch` on top of the working
+tone path: keep the mapped ASM buffer and DSP address, fill it with a
+1 kHz -20 dBFS 16-bit stereo sine, clean caches (`dc civac` + `dsb sy`),
+then ADM device open V5 (playback COPP to AFE port 0x1000, APR port
+0x1000, topology none, 2 ch, 24-bit, 48 kHz, FL/FR), ASM open write V3
+on APR port 0x101 (session 1 stream 1, 16-bit, multi-channel PCM V2),
+ADM matrix map (matrix 0, session 1 -> COPP), ASM media format update
+V2, ASM run V2, and 16 queued 4 KiB ASM write commands (write-done
+events counted in the APR receiver). Stage `spk=8` is the default;
+`spk=7` stops after the DTMF tone. Verified: applies byte-for-byte,
+compiles 0/1.
