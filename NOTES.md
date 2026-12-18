@@ -1765,3 +1765,14 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio11.img`
 with `tmp/build_0984audio.py` (modem4 + `adsp=1`). Expected log: pin
 readbacks from WEST/EAST, SE1 diag, MAX98927 revision, and the AFE
 service/fwk/port results. boot/userdata untouched.
+
+
+**0984 boot (2026-12-17): PANIC - TLMM access outside the mapping.** User
+photo: `panic(cpu 2 caller 0xffffffe007b6d520): Kernel data abort` right
+after `speaker: tlmm mapped`, esr `0x96000007` (same-EL data abort,
+translation fault). 0983's 512 KiB mapping at 0x400000 covers the NORTH
+tile only; the WEST readback (0x504000) and EAST (0xd71000) faulted.
+Added `xnu/patches/0985-ginkgo-speaker-tlmm-pages.patch`: map only 4 KiB
+at 0x51b000 (GPIO 27) and 16 KiB at 0xd71000 (GPIO 113..116), with
+tile-local pin indices; no full-range TLMM mapping. Verified: applies
+byte-for-byte, compiles 0/1.

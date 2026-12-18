@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Thu, 17 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0985: ginkgo speaker - map only the TLMM pages used
+
+The 0984 boot panicked with a kernel data abort on the first TLMM access
+after "tlmm mapped": the 512 KiB mapping made in 0983 to avoid the
+kmem_alloc panic does not cover the WEST tile (0x51b000, GPIO 27) or the
+EAST tile (0xd71000, GPIO 113..116), which faulted.  Map two small
+regions instead - 4 KiB at 0x51b000 and 16 KiB at 0xd71000 - and drop the
+full-range mapping entirely, so both the kmem budget and the tile
+addresses are correct.
+---
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1577,8 +1577,11 @@
+ #define AFE_PORT_PRI_MI2S_RX                0x1000u
+ #define AFE_CLK_PRI_MI2S_IBIT                0x100u
+ 
+-#define TLMM_PA             0x04000000ull
+-#define TLMM_SIZE           0x00080000u     /* 12 MiB failed kmem_alloc; GPIO <= 127 */
++/* trinket pins are tiled: WEST +0x100000, EAST +0x900000 over 0x400000.  Map only
++ * the pages used: GPIO 27 is WEST 0x51b000, GPIO 113..116 are EAST 0xd71000. */
++#define TLMM_WEST_PA        0x0051B000ull
++#define TLMM_EAST_PA        0x00D71000ull
++#define TLMM_EAST_SIZE      0x00004000u
+ #define MAX98927_ADDR       0x3Au
+ #define MAX98927_REV_ID     0x01FFu
+ 
+@@ -1588,7 +1591,7 @@
+ extern "C" int sweet_i2c1_read(uint8_t addr, uint8_t reg, uint8_t *buf, unsigned len);
+ extern "C" int sweet_i2c1_diag(void);
+ 
+-static volatile uint8_t *tlmm;
++static volatile uint8_t *tlmm_west, *tlmm_east;
+ static int amp_rev = -1, speaker_stage = 7;
+ static bool speaker_done;
+ static uint32_t afe_last_status = 0xFFFFFFFFu;
+@@ -1601,20 +1604,15 @@
+ 
+ /*
+  * TLMM config for trinket: mux at bit 2, pull 0, drive 6, output enable 9;
+- * IO value bit 1.  The pin space is split into tiles (pinctrl-trinket.c):
+- * NORTH 0, WEST +0x100000, SOUTH +0x500000, EAST +0x900000 over 0x400000.
+- * GPIO 27 is WEST (0x51b000); 113..116 are EAST (0xd71000..); 4/5 WEST.
++ * IO value bit 1.  base is the mapped tile, n the pin inside it.
+  */
+-#define TLMM_WEST   0x00100000u
+-#define TLMM_EAST   0x00900000u
+-
+ static void
+-tlmm_pin(uint32_t tile, unsigned n, uint32_t func, bool output, bool high)
++tlmm_pin(volatile uint8_t *base, unsigned n, uint32_t func, bool output, bool high)
+ {
+-	volatile uint32_t *cfg = (volatile uint32_t *)(tlmm + tile + 0x1000u * n);
+-	volatile uint32_t *io = (volatile uint32_t *)(tlmm + tile + 0x1000u * n + 4);
++	volatile uint32_t *cfg = (volatile uint32_t *)(base + 0x1000u * n);
++	volatile uint32_t *io = (volatile uint32_t *)(base + 0x1000u * n + 4);
+ 
+-	if (tlmm == NULL) {
++	if (base == NULL) {
+ 		return;
+ 	}
+ 	*cfg = (func << 2) | (3u << 6) | (output ? (1u << 9) : 0u);
+@@ -1787,9 +1785,10 @@
+ 	if (speaker_stage < 1) {
+ 		return;
+ 	}
+-	tlmm = (volatile uint8_t *)ml_io_map(TLMM_PA, TLMM_SIZE);
+-	if (tlmm == NULL) {
+-		LOG("t=%u.%03u speaker: TLMM map failed", T);
++	tlmm_west = (volatile uint8_t *)ml_io_map(TLMM_WEST_PA, 0x1000);
++	tlmm_east = (volatile uint8_t *)ml_io_map(TLMM_EAST_PA, TLMM_EAST_SIZE);
++	if (tlmm_west == NULL || tlmm_east == NULL) {
++		LOG("t=%u.%03u speaker: TLMM map failed (%p %p)", T, tlmm_west, tlmm_east);
+ 		return;
+ 	}
+ 	LOG("t=%u.%03u speaker: tlmm mapped", T);
+@@ -1797,17 +1796,15 @@
+ 		LOG("t=%u.%03u speaker: i2c1 not ready", T);
+ 		return;
+ 	}
+-	LOG("t=%u.%03u speaker: pins readback i2c %08x amp %08x mi2s %08x", T,
+-	    *(volatile uint32_t *)(tlmm + TLMM_WEST + 0x4000),
+-	    *(volatile uint32_t *)(tlmm + TLMM_WEST + 0x1B000),
+-	    *(volatile uint32_t *)(tlmm + TLMM_EAST + 0x71000));
++	LOG("t=%u.%03u speaker: pins readback amp %08x mi2s %08x", T,
++	    *(volatile uint32_t *)tlmm_west, *(volatile uint32_t *)tlmm_east);
+ 	diag = sweet_i2c1_diag();
+ 	LOG("t=%u.%03u speaker: i2c diag %d", T, diag);
+ 	if (diag == 0 && speaker_stage >= 2) {
+ 		LOG("t=%u.%03u speaker: amp reset low", T);
+-		tlmm_pin(TLMM_WEST, 27, 0, true, false);
++		tlmm_pin(tlmm_west, 0, 0, true, false);
+ 		IOSleep(1);
+-		tlmm_pin(TLMM_WEST, 27, 0, true, true);
++		tlmm_pin(tlmm_west, 0, 0, true, true);
+ 		IOSleep(2);
+ 		LOG("t=%u.%03u speaker: amp reset released", T);
+ 		amp_ok = max98927_probe();
+@@ -1815,10 +1812,10 @@
+ 	if (speaker_stage < 4) {
+ 		return;
+ 	}
+-	tlmm_pin(TLMM_EAST, 113, 1, true, true);           /* SCK */
+-	tlmm_pin(TLMM_EAST, 114, 1, true, true);           /* WS */
+-	tlmm_pin(TLMM_EAST, 115, 1, false, false);         /* SD0, input-enable as stock */
+-	tlmm_pin(TLMM_EAST, 116, 1, true, true);           /* SD1 */
++	tlmm_pin(tlmm_east, 0, 1, true, true);           /* SCK */
++	tlmm_pin(tlmm_east, 1, 1, true, true);           /* WS */
++	tlmm_pin(tlmm_east, 2, 1, false, false);         /* SD0, input-enable as stock */
++	tlmm_pin(tlmm_east, 3, 1, true, true);           /* SD1 */
+ 	apr_fwk_versions();
+ 	if (!afe_param(AFE_SVC_CMD_SET_PARAM, 0, AFE_MODULE_CLOCK_SET, AFE_PARAM_ID_CLOCK_SET, &clk, sizeof(clk))) {
+ 		return;
