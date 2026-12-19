@@ -2293,3 +2293,17 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio26.img`
 (sha256 `d188da94e306f4435e84628f46dcbd43d54f9f6364cea8a0f678beee769b3f64`)
 with `tmp/build_0998audio.py`. Boot it and Join: expect a real
 VDEV_START_RESP or a clean error instead of the firmware restart.
+
+
+**0998 boot (2026-12-19): 96-byte start still restarts the firmware.**
+audio26 (sha256 `d188da94...`) -> `tmp/logarea35.bin` ->
+`tmp/wifi-v26-log.txt` (flush #25): `vdev create sent ok`, `after create
+wlfw arrivals 1 (was 1): stable`, then `WLFW back on port 65 (restart 1)`
+at t=90600 (46 ms after the start) and `join: failed (60)` in state 1.
+So the fixed-param size was not the whole story. From the vendor WLAN
+source, `wma_pre_vdev_start_setup` creates a peer for the vdev
+(`wma_create_peer`, WMI_PEER_TYPE_DEFAULT) BEFORE the vdev start, and
+qcacld has a long pdev/regulatory init sequence before any connect; the
+FW may assert because one of those preconditions is missing. Wi-Fi
+association is still blocked; next candidate is the pre-start peer (and
+the regulatory database download), but each test is a boot cycle.
