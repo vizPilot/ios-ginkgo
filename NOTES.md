@@ -2176,3 +2176,13 @@ sends when the interface is added - before any start.  Added
 right before the first vdev start, logging its result.  Verified:
 compiles 0/1.  Next boot: tap Join on a network and read whether
 VDEV_START_RESP status changes from -1.
+
+
+0995 CI: run `50485727400` (commit `81bf1ac`) success on attempt 1.
+Kernel `xnu/out-0995/kernel.development.sweet` sha256
+`9b7a716955fef743bb2fc961ac2eb8aa3938faecd6cec7d36f9449fc70d03443`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio22.img`
+(len 6545408, sha256 `114a080dccb710f5f6a4bb81245705711054794fde9cf63f5439d6c6f03711eb`)
+with `tmp/build_0995audio.py` (modem4 + `adsp=1`). Boot it, Join a
+network, and read `join: vdev create sent ...` plus the VDEV_START_RESP
+status in the next log pull. boot/userdata untouched.
