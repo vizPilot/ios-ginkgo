@@ -2162,3 +2162,17 @@ shows the boot-args with `adsp=1`, `/dev/topaz-audio open` at t=16.4 and
 `topaz-audio write` at t=62.2. Rollback if ever needed:
 `fastboot flash boot tmp/boot-backup.bin`. Remaining objective items:
 microphone and Wi-Fi.
+
+
+**0995 (2026-12-19): Wi-Fi - create the station vdev before start.**
+Resumed the VDEV_START status -1 problem.  Verified against ath10k that
+the WMI ids and TLV tags in the driver are correct (0x5003 =
+VDEV_START_REQUEST, event 0x5001 = START_RESP, channel TLV 24 B,
+vdev_start fixed part 72 B matching the official struct), but the driver
+never sends VDEV_CREATE (0x5001 command, TLV tag 0x56), which ath10k
+sends when the interface is added - before any start.  Added
+`xnu/patches/0995-ginkgo-wifi-vdev-create.patch`: send vdev create once
+(vdev 0, WMI_VDEV_TYPE_STA 2, subtype 0, our_mac 02:54:4f:50:41:5a)
+right before the first vdev start, logging its result.  Verified:
+compiles 0/1.  Next boot: tap Join on a network and read whether
+VDEV_START_RESP status changes from -1.

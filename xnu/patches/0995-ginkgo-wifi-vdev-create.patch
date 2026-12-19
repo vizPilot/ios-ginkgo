@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sat, 19 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0995: ginkgo Wi-Fi - create the station vdev before starting it
+
+The ginkgo firmware answers VDEV_START_REQUEST with status -1 on every
+channel while scan works.  ath10k creates the vdev (id, type STA,
+subtype, interface MAC) when the interface is added, before it ever
+starts it; this driver never sent VDEV_CREATE (0x5001, TLV tag 0x56,
+20-byte payload with an 8-byte mac field).  Send it once, with our_mac,
+right before the first vdev start.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -4628,6 +4628,7 @@
+ #define PDEV_PARAM_RX_CHAIN_MASK 2
+ #define PDEV_PARAM_PMF_QOS      34
+ #define TAG_PDEV_SET_REGDOMAIN  0x51
++#define CMD_VDEV_CREATE         0x5001
+ #define CMD_VDEV_START          0x5003
+ #define CMD_VDEV_UP             0x5005
+ #define CMD_VDEV_STOP           0x5006
+@@ -4639,6 +4640,7 @@
+ #define CMD_PEER_ASSOC          0x6005
+ #define CMD_MGMT_TX_SEND        0x7008
+ #define CMD_STA_PS_MODE         0x9001
++#define TAG_VDEV_CREATE         0x56
+ #define TAG_VDEV_START          0x58
+ #define TAG_VDEV_UP             0x5c
+ #define TAG_VDEV_STOP           0x5d
+@@ -4812,6 +4814,21 @@
+ 
+ /* ---- WMI commands for the join (layouts: ath10k wmi-tlv) */
+ 
++/* ath10k creates the vdev (with its MAC) when the interface is added, before
++ * any vdev start.  ginkgo: without it the firmware answers VDEV_START with -1. */
++static bool
++w_vdev_create(void)
++{
++	uint8_t m[4 + 20] = {}, *p;
++
++	p = wmi_put_tlv(m, TAG_VDEV_CREATE, 20);
++	p = w_p32(p, 0);                            /* vdev id */
++	p = w_p32(p, 2);                            /* WMI_VDEV_TYPE_STA */
++	p = w_p32(p, 0);                            /* subtype */
++	p = w_pmac(p, our_mac);
++	return wmi_send(CMD_VDEV_CREATE, m, (uint32_t)(p - m));
++}
++
+ static bool
+ w_vdev_start(uint32_t freq, uint32_t bcn, uint32_t dtim)
+ {
+@@ -5325,6 +5342,13 @@
+ 		LOG("t=%u ms: join: VARIANT %u (ht %u, stop-first %u, extended %u): vdev start %u MHz bcn %u dtim %u", g_ms, v,
+ 		    v & 1, (v >> 1) & 1, (v >> 2) & 1, s_freq, bcn, dtim);
+ 	}
++	{
++		static bool vdev_created;
++		if (!vdev_created) {
++			vdev_created = w_vdev_create();
++			LOG("t=%u ms: join: vdev create sent %s", g_ms, vdev_created ? "ok" : "FAILED");
++		}
++	}
+ 	if (!w_vdev_start(s_freq, bcn, dtim)) {
+ 		LOG("t=%u ms: join: vdev start command not sent", g_ms);
+ 		w_join_end(EIO);
