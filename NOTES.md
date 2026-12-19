@@ -2253,3 +2253,14 @@ but vdev start ends with the nested noa array where the firmware expects
 ARRAY_STRUCT. Added `xnu/patches/0997-ginkgo-wifi-array-struct-tag.patch`
 (0x12 -> 0x02). Verified against pristine+0995+0996: applies
 byte-for-byte, compiles 0/1.
+
+
+0997 CI: run `50492926003` (commit `29ef68b`) success; log shows
+`Applying patch: .../0997-ginkgo-wifi-array-struct-tag.patch`. Kernel
+`xnu/out-0997/kernel.development.sweet` sha256
+`ed214c2b97950810a9f78ca86f31da2ec76c4ca2adda646383704d6cf644ce70`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio25.img`
+(sha256 `4f6b7f80724a4e1cb25ac9a52ab51124d11e3f4f6bbe1a70e45f6372392168ec`)
+with `tmp/build_0997audio.py`. Boot it and Join: expect either a
+VDEV_START_RESP (status 0 or a real error) or another WLFW restart, and
+the log tells which.
