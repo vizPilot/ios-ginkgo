@@ -2283,3 +2283,13 @@ bytes of the channel TLV as fixed parameters and crashed. LESSON:
 strip comments before parsing enums; verify against the device's own
 vendor source, not only ath10k. Verified against the post-0997 tree:
 applies byte-for-byte, compiles 0/1.
+
+
+0998 CI: run `50495661778` (commit `755d134`) success; log shows
+`Applying patch: .../0998-ginkgo-wifi-vdev-start-96.patch`. Kernel
+`xnu/out-0998/kernel.development.sweet` sha256
+`42b994bf623bc9388461a9c8143778f84c11fd6e7907a1f52e021d884dd2db07`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio26.img`
+(sha256 `d188da94e306f4435e84628f46dcbd43d54f9f6364cea8a0f678beee769b3f64`)
+with `tmp/build_0998audio.py`. Boot it and Join: expect a real
+VDEV_START_RESP or a clean error instead of the firmware restart.
