@@ -2201,3 +2201,14 @@ on a clean copy and that the result matches the edited source. LESSON:
 always verify a new patch against the pristine 0977 buildtree (or any
 clean tree), never a hand-reconstructed baseline, and check the CI log
 for `Skipping patch`.
+
+
+0995b CI: run `50489254203` (commit `f4f4b09`) success; the log shows
+`Applying patch: .../0995-ginkgo-wifi-vdev-create.patch` with no skip
+warning. Kernel `xnu/out-0995b/kernel.development.sweet` sha256
+`caa3f4f2553273c4b325a5cf2bc46a9604db7e2a316a4ce6b07a48e0f29eed0a`
+(verified: contains `join: vdev create sent`). Built verified temp-boot
+image `shim/out/ginkgo-v0gz-modem4-audio23.img` (sha256
+`ff57d46ef35d6a0e3b88fdbd86662564ad026fab1a52c5b579e4b987d3f833d1`)
+with `tmp/build_0995b_audio.py`. Boot it, Join a network, and read
+`vdev create sent ok/FAILED` plus the VDEV_START_RESP status.
