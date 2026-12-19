@@ -2264,3 +2264,22 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio25.img`
 with `tmp/build_0997audio.py`. Boot it and Join: expect either a
 VDEV_START_RESP (status 0 or a real error) or another WLFW restart, and
 the log tells which.
+
+
+**0997 was WRONG; 0998 corrects it (2026-12-19).** A full parse of ath10k's
+WMI-TLV enum (comments stripped first) shows `WMI_TLV_TAG_ARRAY_STRUCT =
+0x12`, not 0x02: the earlier parser had been truncated by a `};` inside a
+comment. The audio25 boots (tag 0x02) showed an early WLFW restart and
+Wi-Fi that never came back. `xnu/patches/0998-ginkgo-wifi-vdev-start-96.patch`
+restores 0x12 and fixes the real VDEV_START problem found in the device's
+own WLAN source (`MiCode/vendor_qcom_opensource_wlan`, branch
+`ginkgo-q-oss`, `fw-api/fw/wmi_unified.h`):
+`wmi_vdev_start_request_cmd_fixed_param` is 100 bytes including the TLV
+header, i.e. a **96-byte TLV value**, with preferred_tx/rx_streams, he_ops,
+cac_duration_ms, regdomain and min_data_rate after disable_hw_ack; the
+vendor driver also sets `flags |= WMI_UNIFIED_VDEV_START_LDPC_RX_ENABLED`
+(1 << 3). We had been sending 72 bytes, so the firmware read the first 24
+bytes of the channel TLV as fixed parameters and crashed. LESSON:
+strip comments before parsing enums; verify against the device's own
+vendor source, not only ath10k. Verified against the post-0997 tree:
+applies byte-for-byte, compiles 0/1.

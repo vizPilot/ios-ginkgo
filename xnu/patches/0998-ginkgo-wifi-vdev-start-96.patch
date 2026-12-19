@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sat, 19 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0998: ginkgo Wi-Fi - the full 96-byte vdev start fixed param
+
+Revert 0997: a complete parse of ath10k's WMI-TLV enum (comments
+stripped) shows WMI_TLV_TAG_ARRAY_STRUCT really is 0x12; my earlier
+parser had been truncated by a brace inside a comment.  The audio25
+boots with 0x02 showed an early WLFW restart and Wi-Fi never came back,
+so 0x12 is restored.
+
+The real difference for VDEV_START was found in the device's own WLAN
+source (MiCode/vendor_qcom_opensource_wlan, branch ginkgo-q-oss,
+fw-api/fw/wmi_unified.h): wmi_vdev_start_request_cmd_fixed_param is 100
+bytes including the TLV header, i.e. a 96-byte TLV value, with
+preferred_tx/rx_streams, he_ops, cac_duration_ms, regdomain and
+min_data_rate after disable_hw_ack, and flags has LDPC RX enabled
+(1 << 3) set by the vendor driver.  We sent only 72 bytes, so the
+firmware consumed the first 24 bytes of the channel TLV as fixed
+parameters and crashed.  Send the full 96-byte struct.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3659,7 +3659,7 @@
+ #define CMD_VDEV_CREATE     0x5001
+ #define TAG_ARRAY_UINT32    0x10
+ #define TAG_ARRAY_BYTE      0x11
+-#define TAG_ARRAY_STRUCT    0x02    /* ath10k WMI_TLV_TAG_ARRAY_STRUCT */
++#define TAG_ARRAY_STRUCT    0x12
+ #define TAG_ARRAY_FIXED_STRUCT 0x13
+ #define TAG_SERVICE_READY   0x20
+ #define TAG_HOST_MEM_REQ    0x22
+@@ -4832,22 +4832,21 @@
+ static bool
+ w_vdev_start(uint32_t freq, uint32_t bcn, uint32_t dtim)
+ {
+-	unsigned v = g_variants[g_join_variant % (sizeof(g_variants) / sizeof(g_variants[0]))];
+-	uint32_t fixed = (v & 4) ? 88 : 72;
+-	uint8_t m[4 + 88 + 4 + 24 + 4] = {}, *p;
+-	p = wmi_put_tlv(m, TAG_VDEV_START, fixed);
+-	p = w_p32(p, 0);
+-	p = w_p32(p, 0);
++	/* vendor fw-api wmi_vdev_start_request_cmd_fixed_param: 96 value bytes */
++	uint8_t m[4 + 96 + 4 + 24 + 4] = {}, *p;
++	p = wmi_put_tlv(m, TAG_VDEV_START, 96);
++	p = w_p32(p, 0);                            /* vdev id */
++	p = w_p32(p, 0);                            /* requestor id */
+ 	p = w_p32(p, bcn);
+ 	p = w_p32(p, dtim);
+-	p = w_p32(p, 0);
++	p = w_p32(p, 0x8);                          /* flags: LDPC RX enabled (vendor) */
+ 	p += 36 + 16;                               /* ssid (empty for a station), tx rate/power, noa, hw ack */
+-	if (v & 4) {
+-		p = w_p32(p, 1);                    /* preferred_rx_streams */
+-		p = w_p32(p, 1);                    /* preferred_tx_streams */
+-		p = w_p32(p, 0);                    /* cac_duration_ms */
+-		p = w_p32(p, 0);                    /* regdomain */
+-	}
++	p = w_p32(p, 0);                            /* preferred tx streams */
++	p = w_p32(p, 0);                            /* preferred rx streams */
++	p = w_p32(p, 0);                            /* he ops */
++	p = w_p32(p, 0);                            /* cac duration */
++	p = w_p32(p, 0);                            /* regdomain */
++	p = w_p32(p, 0);                            /* min data rate */
+ 	p = w_channel(p, freq);
+ 	p = wmi_put_tlv(p, TAG_ARRAY_STRUCT, 0);
+ 	return wmi_send(CMD_VDEV_START, m, (uint32_t)(p - m));
