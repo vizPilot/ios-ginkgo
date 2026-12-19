@@ -2212,3 +2212,18 @@ image `shim/out/ginkgo-v0gz-modem4-audio23.img` (sha256
 `ff57d46ef35d6a0e3b88fdbd86662564ad026fab1a52c5b579e4b987d3f833d1`)
 with `tmp/build_0995b_audio.py`. Boot it, Join a network, and read
 `vdev create sent ok/FAILED` plus the VDEV_START_RESP status.
+
+
+**0995b boot (2026-12-19): create sent, firmware restarted, no start resp.**
+audio23 (sha256 `ff57d46e...`) -> `tmp/logarea31.bin` ->
+`tmp/wifi-v23-log.txt` (flush #13): `join: vdev create sent ok` at
+t=83472, then NO VDEV_START_RESP; the same log shows the WLFW firmware
+restarting right there (`WLFW back on port 65 (restart 1, last step:
+WLAN ON (mission))`, bdwlan reload, `waiting for FW_READY`) and the join
+ends `failed (60)` (timeout) in state 1. So the create (or the start
+right behind it) made the firmware restart. Added
+`xnu/patches/0996-ginkgo-wifi-create-vs-start.patch`: 300 ms after the
+create, compare `w_arrivals` (WLFW service-up counter) and log
+`stable`/`FIRMWARE RESTARTED`; on a restart drop the vdev and end the
+join so no start goes into a restarting firmware. Verified against
+pristine+0995: applies byte-for-byte, compiles 0/1.

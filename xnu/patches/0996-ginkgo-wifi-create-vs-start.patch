@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sat, 19 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0996: ginkgo Wi-Fi - tell create and start apart
+
+The audio23 boot showed `vdev create sent ok` but no VDEV_START_RESP: the
+log instead shows the WLFW firmware restarting right then (service up,
+bdwlan reloaded, waiting for FW_READY).  Either the create or the start
+crashed the firmware.  After sending the create, wait 300 ms and compare
+w_arrivals (the WLFW service-up counter): if it changed, log FIRMWARE
+RESTARTED, drop the vdev and end the join, so the next log says which
+command is responsible and no start is sent into a restarting firmware.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5345,8 +5345,17 @@
+ 	{
+ 		static bool vdev_created;
+ 		if (!vdev_created) {
++			unsigned arr = w_arrivals;
+ 			vdev_created = w_vdev_create();
+ 			LOG("t=%u ms: join: vdev create sent %s", g_ms, vdev_created ? "ok" : "FAILED");
++			IOSleep(300);
++			LOG("t=%u ms: join: after create wlfw arrivals %u (was %u): %s", g_ms, w_arrivals, arr,
++			    w_arrivals == arr ? "stable" : "FIRMWARE RESTARTED");
++			if (w_arrivals != arr) {
++				vdev_created = false;
++				w_join_end(EIO);
++				return;
++			}
+ 		}
+ 	}
+ 	if (!w_vdev_start(s_freq, bcn, dtim)) {
