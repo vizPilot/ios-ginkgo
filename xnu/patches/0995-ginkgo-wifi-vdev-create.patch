@@ -28,10 +28,11 @@ right before the first vdev start.
  #define TAG_VDEV_START          0x58
  #define TAG_VDEV_UP             0x5c
  #define TAG_VDEV_STOP           0x5d
-@@ -4812,6 +4814,21 @@
+@@ -4811,6 +4813,22 @@
+ }
  
  /* ---- WMI commands for the join (layouts: ath10k wmi-tlv) */
- 
++
 +/* ath10k creates the vdev (with its MAC) when the interface is added, before
 + * any vdev start.  ginkgo: without it the firmware answers VDEV_START with -1. */
 +static bool
@@ -50,7 +51,7 @@ right before the first vdev start.
  static bool
  w_vdev_start(uint32_t freq, uint32_t bcn, uint32_t dtim)
  {
-@@ -5325,6 +5342,13 @@
+@@ -5324,6 +5342,13 @@
  		LOG("t=%u ms: join: VARIANT %u (ht %u, stop-first %u, extended %u): vdev start %u MHz bcn %u dtim %u", g_ms, v,
  		    v & 1, (v >> 1) & 1, (v >> 2) & 1, s_freq, bcn, dtim);
  	}

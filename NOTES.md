@@ -2186,3 +2186,18 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio22.img`
 with `tmp/build_0995audio.py` (modem4 + `adsp=1`). Boot it, Join a
 network, and read `join: vdev create sent ...` plus the VDEV_START_RESP
 status in the next log pull. boot/userdata untouched.
+
+
+**0995 fix (2026-12-19): the patch was silently skipped by CI.** The
+audio22 boot showed no `vdev create` line and `strings` of the CI kernel
+had no `vdev create sent`: the dxb build applies patches with `git apply`
+and only WARNS when one fails, so the kernel was 0994 plus nothing.
+`gh run view` showed `Skipping patch ... 0995 ... patch failed:
+iokit/Kernel/arm/TopazModem.cpp:4812`. My baseline for the diff had been
+reconstructed by hand and had one extra blank line; regenerated the
+patch against the pristine `TopazModem.cpp` from
+`xnu/buildtree-49806710587/buildtree.tgz`, verified `git apply --check`
+on a clean copy and that the result matches the edited source. LESSON:
+always verify a new patch against the pristine 0977 buildtree (or any
+clean tree), never a hand-reconstructed baseline, and check the CI log
+for `Skipping patch`.
