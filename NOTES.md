@@ -2227,3 +2227,14 @@ create, compare `w_arrivals` (WLFW service-up counter) and log
 `stable`/`FIRMWARE RESTARTED`; on a restart drop the vdev and end the
 join so no start goes into a restarting firmware. Verified against
 pristine+0995: applies byte-for-byte, compiles 0/1.
+
+
+0996 CI: run `50490962609` (commit `64d82a4`) success; log shows
+`Applying patch: .../0996-ginkgo-wifi-create-vs-start.patch` (no skip).
+Kernel `xnu/out-0996/kernel.development.sweet` sha256
+`a253735e79327d8fe0734401d6e99c7041fe02efbbfaa7b7544fd277f032a600`
+(contains `after create wlfw arrivals`). Built verified temp-boot image
+`shim/out/ginkgo-v0gz-modem4-audio24.img` (sha256
+`3a5d6a80702ac459b9a6d7af39aa13cc4b986012c388de3b9ee65b9f9379ce83`) with
+`tmp/build_0996audio.py`. Boot it, Join, and read whether the WLFW
+counter stays stable after the vdev create.
