@@ -2307,3 +2307,12 @@ qcacld has a long pdev/regulatory init sequence before any connect; the
 FW may assert because one of those preconditions is missing. Wi-Fi
 association is still blocked; next candidate is the pre-start peer (and
 the regulatory database download), but each test is a boot cycle.
+
+
+**Permanent boot now 0998 (2026-12-19).** User asked to flash the test
+permanently: `fastboot flash boot shim/out/ginkgo-v0gz-modem4-audio26.img`
+(kernel 0998, sha256 `d188da94...`) OKAY, then reboot. The previous
+permanent image was audio21 (`b5a06533...`) and the original boot is
+`tmp/boot-backup.bin`; either can be re-flashed for rollback. Joins can
+now be attempted on normal boots; the FW restart on vdev start is still
+unresolved.
