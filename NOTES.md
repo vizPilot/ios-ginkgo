@@ -2238,3 +2238,18 @@ Kernel `xnu/out-0996/kernel.development.sweet` sha256
 `3a5d6a80702ac459b9a6d7af39aa13cc4b986012c388de3b9ee65b9f9379ce83`) with
 `tmp/build_0996audio.py`. Boot it, Join, and read whether the WLFW
 counter stays stable after the vdev create.
+
+
+**0996 boot (2026-12-19): the start crashes the firmware; a bad TLV tag.**
+audio24 (sha256 `3a5d6a80...`) -> `tmp/logarea32.bin` ->
+`tmp/wifi-v24-log.txt` (flush #13): `vdev create sent ok`, then
+`after create wlfw arrivals 1 (was 1): stable`, and 53 ms later
+`WLFW back on port 65 (restart 1, last step: WLAN ON (mission))` - so the
+create is fine and VDEV_START makes the firmware restart. Compared every
+TLV tag with ath10k's enum: TAG_CHANNEL 0x50, VDEV_START 0x58,
+VDEV_CREATE 0x56 are right, but `TAG_ARRAY_STRUCT` was 0x12, which is not
+a valid tag (official 0x02). Scan commands skip unknown tags by length,
+but vdev start ends with the nested noa array where the firmware expects
+ARRAY_STRUCT. Added `xnu/patches/0997-ginkgo-wifi-array-struct-tag.patch`
+(0x12 -> 0x02). Verified against pristine+0995+0996: applies
+byte-for-byte, compiles 0/1.

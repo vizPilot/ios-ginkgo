@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sat, 19 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0997: ginkgo Wi-Fi - the ARRAY_STRUCT TLV tag is 0x02
+
+The 0996 boot showed the vdev create is stable and the firmware restarts
+53 ms after VDEV_START (WLFW arrivals unchanged across create, restart
+after start).  Checking the WMI-TLV tags against ath10k's enum:
+TAG_CHANNEL 0x50, VDEV_START 0x58 and VDEV_CREATE 0x56 are right, but
+TAG_ARRAY_STRUCT was 0x12, which is not even a valid tag; the official
+value is 0x02.  Scan commands only skip unknown tags by length, but the
+vdev start ends with the nested noa array, where the firmware expects a
+real ARRAY_STRUCT and crashes.  Set it to 0x02.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3659,7 +3659,7 @@
+ #define CMD_VDEV_CREATE     0x5001
+ #define TAG_ARRAY_UINT32    0x10
+ #define TAG_ARRAY_BYTE      0x11
+-#define TAG_ARRAY_STRUCT    0x12
++#define TAG_ARRAY_STRUCT    0x02    /* ath10k WMI_TLV_TAG_ARRAY_STRUCT */
+ #define TAG_ARRAY_FIXED_STRUCT 0x13
+ #define TAG_SERVICE_READY   0x20
+ #define TAG_HOST_MEM_REQ    0x22
