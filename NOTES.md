@@ -2316,3 +2316,21 @@ permanent image was audio21 (`b5a06533...`) and the original boot is
 `tmp/boot-backup.bin`; either can be re-flashed for rollback. Joins can
 now be attempted on normal boots; the FW restart on vdev start is still
 unresolved.
+
+
+**Mined welderporto/ios-ginkgo patches (2026-12-20).** Compared that repo's
+`xnu/patches` with ours: 204 identical, 1 different
+(0905 GPU step markers), 12 only theirs. Against our full 0977 buildtree
+only 0202/0204 (touch variants) and 0209 (IORPC) apply; the rest conflict
+with our 09xx series. `0207-ginkgo-modem-wlan-addresses` was mined as
+asked: its "addresses" are physical (not MAC) and match what our tree
+already has - WLFW MSA 0x53300000, WLAN SID 0x80/1 are identical, and our
+modem pool 0x7c000000 is a working equivalent of theirs 0x80000000. No
+code ported.
+
+**0999 (2026-12-20): self peer before vdev start.** Added
+`xnu/patches/0999-ginkgo-wifi-self-peer.patch`: the vendor's
+wma_pre_vdev_start_setup creates a peer for the vdev's own MAC
+(WMI_PEER_TYPE_DEFAULT) before VDEV_START; we only created the AP peer
+after the start response. Verified: applies byte-for-byte on the
+post-0998 tree, compiles 0/1.

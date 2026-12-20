@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sun, 20 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 0999: ginkgo Wi-Fi - create the vdev self peer before start
+
+The 0998 boot still had the firmware restart right after VDEV_START even
+with the full 96-byte fixed param.  The vendor WLAN source shows that
+wma_pre_vdev_start_setup creates a peer for the vdev's own MAC
+(wma_create_peer, WMI_PEER_TYPE_DEFAULT) BEFORE the vdev start; this
+driver only creates the AP peer after the start response.  Create the
+self peer (our_mac, type default) just before the start and log it.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -4894,6 +4894,18 @@
+ 	return wmi_send(cmd, m, create ? 20 : 16);
+ }
+ 
++/* the vdev's own peer (its MAC, type default), which qcacld's
++ * wma_pre_vdev_start_setup creates BEFORE the vdev start */
++static bool
++w_self_peer(void)
++{
++	uint8_t m[4 + 16] = {}, *p = wmi_put_tlv(m, TAG_PEER_CREATE, 16);
++	p = w_p32(p, 0);
++	p = w_pmac(p, our_mac);
++	w_p32(p, 0);                               /* WMI_PEER_TYPE_DEFAULT */
++	return wmi_send(CMD_PEER_CREATE, m, 20);
++}
++
+ static bool
+ w_peer_param(uint32_t param, uint32_t value)
+ {
+@@ -5357,6 +5369,11 @@
+ 			}
+ 		}
+ 	}
++	if (!w_self_peer()) {
++		LOG("t=%u ms: join: self peer FAILED", g_ms);
++	} else {
++		LOG("t=%u ms: join: self peer ok", g_ms);
++	}
+ 	if (!w_vdev_start(s_freq, bcn, dtim)) {
+ 		LOG("t=%u ms: join: vdev start command not sent", g_ms);
+ 		w_join_end(EIO);
