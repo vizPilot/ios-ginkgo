@@ -2344,3 +2344,18 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio27.img`
 (sha256 `3c73638f8158f8cb77d3596b1525b05773a6b4a257e7b0ecc08e42d5898a4353`)
 with `tmp/build_0999audio.py`. Boot it and Join: the log shows
 `self peer ok/FAILED` and whether the firmware still restarts on start.
+
+
+**0999 boot (2026-12-20): self peer ok, firmware still restarts on start.**
+audio27 (sha256 `3c73638f...`) -> `tmp/logarea36.bin` ->
+`tmp/wifi-v27-log.txt` (flush #26): `vdev create sent ok`, `after create
+wlfw arrivals 1 (was 1): stable`, `self peer ok`, then `WLFW back on port
+65 (restart 1)` 54 ms after the start and `join: failed (60)`. A second
+join at t=98704 could not even send the start (`vdev start command not
+sent`) because the FW was restarting. No WMI debug/assert event arrived
+before the restart (the existing unknown-event logger printed nothing).
+So the pre-start peer was not the missing precondition either. Remaining
+hypotheses: the pdev/regulatory initialization qcacld does before a
+connect (regdb download etc.), the channel TLV parameters, or a FW quirk.
+Wi-Fi association is still blocked; each further test is a build + boot
+cycle.
