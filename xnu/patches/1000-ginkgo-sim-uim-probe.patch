@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sun, 20 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1000: ginkgo SIM - QMI UIM card status probe
+
+The modem boots on ginkgo and announces its QMI services, including
+uim (service 0xb, instance 1), but neither the kernel nor iOS ever talk
+to it, so an inserted SIM is not seen.  Capture the UIM service node/port
+from the QRTR NEW_SERVER announcements, send one UIM Get Card Status
+request (0x002f, no input TLVs) with a locally chosen client id (libqmi's
+QRTR endpoint allocates cids locally), and hex-dump the response TLVs.
+This only probes the modem's UIM stack (card detected, state, PIN), it
+does not expose the SIM to iOS.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -427,6 +427,7 @@
+ static bool wifi_enabled(void);
+ static bool ce_start(void);
+ static void radio_poll(unsigned ms);
++static void uim_probe(void);
+ static void w_rx_native(const uint8_t *f, uint32_t len);
+ static void htt_tx_compl(const uint8_t *p, uint32_t len);
+ static void w_assoc_mgmt_rx(const uint8_t *f, uint32_t len);
+@@ -731,6 +732,10 @@
+ 	}
+ }
+ 
++static uint32_t uim_node, uim_port;
++static bool uim_asked;
++static uint16_t uim_txn = 1;
++
+ static void
+ qrtr_rx(const uint8_t *p, uint32_t len)
+ {
+@@ -773,6 +778,10 @@
+ 		if (c->a == QMI_SVC_WLFW) {
+ 			LOG("t=%u ms: *** WLFW service 0x45 up: inst %x node %u port %x ***", g_ms, c->b, c->c, c->d);
+ 			wlfw_arrive(c->c, c->d);
++		} else if (c->a == 0x0B) {
++			uim_node = c->c;
++			uim_port = c->d;
++			LOG("t=%u ms: uim service inst %x node %u port %x", g_ms, c->b, c->c, c->d);
+ 		} else if (c->a != 0) {
+ 			LOG("t=%u ms: service %x:%x port %x %s", g_ms, c->a, c->b, c->d, svc_name(c->a));
+ 		}
+@@ -2729,6 +2738,7 @@
+  * only after mission mode: before it a register read hangs the bus).
+  */
+ #define PORT_WLFWC          0x4004              /* our QMI client port towards WLFW */
++#define PORT_UIMC           0x4005              /* our QMI client port towards UIM */
+ #define QMI_IND             4
+ #define WLFW_IND_REGISTER   0x20
+ #define WLFW_FW_READY_IND   0x21
+@@ -5761,6 +5771,7 @@
+ 		w_cap_retry_ms = 0;
+ 		w_simple(WLFW_CAP, "cap sent again");
+ 	}
++	uim_probe();
+ 	if (!ce_up) {
+ 		return;
+ 	}
+@@ -5810,6 +5821,49 @@
+ 	LOG("t=%u ms: announced pd-mapper 0x40, tftp 0x1000, rmtfs 0x0e", g_ms);
+ }
+ 
++/* ------------------------------------------------ UIM (SIM) probe */
++
++static void
++uim_rx(const uint8_t *d, uint32_t len)
++{
++	uint16_t msg = 0, l = 0;
++
++	if (len < 7 || d[0] != QMI_RESP) {
++		LOG("t=%u ms: uim: unexpected %u bytes, type %02x", g_ms, len, len ? d[0] : 0);
++		return;
++	}
++	memcpy(&msg, d + 3, 2);
++	memcpy(&l, d + 5, 2);
++	LOG("t=%u ms: uim: response msg %04x tlv len %u total %u", g_ms, msg, l, len);
++	for (uint32_t i = 0; i < len && i < 112; i += 16) {
++		LOG("t=%u ms: uim: %03x: %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x",
++		    g_ms, i, d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4], d[i + 5], d[i + 6], d[i + 7],
++		    d[i + 8], d[i + 9], d[i + 10], d[i + 11], d[i + 12], d[i + 13], d[i + 14], d[i + 15]);
++	}
++}
++
++/* One UIM Get Card Status (0x002f, no input TLVs) with a locally chosen client id
++ * (libqmi's qrtr endpoint allocates cids locally), once the service is announced. */
++static void
++uim_probe(void)
++{
++	uint8_t m[8] = {};
++	uint16_t t, msg = 0x002F, z = 0;
++
++	if (uim_asked || uim_port == 0) {
++		return;
++	}
++	uim_asked = true;
++	t = uim_txn++;
++	m[0] = QMI_REQ;
++	memcpy(m + 1, &t, 2);
++	memcpy(m + 3, &msg, 2);
++	memcpy(m + 5, &z, 2);
++	m[7] = 0x01;                               /* client id */
++	LOG("t=%u ms: uim: card status request to node %u port %x", g_ms, uim_node, uim_port);
++	qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, m, sizeof(m));
++}
++
+ static bool
+ svc_rx(uint32_t src_node, uint32_t src_port, uint32_t dst_port, const uint8_t *data, uint32_t len)
+ {
+@@ -5823,6 +5877,10 @@
+ 		wlfw_rx(data, len);
+ 		return true;
+ 	}
++	if (dst_port == PORT_UIMC) {
++		uim_rx(data, len);
++		return true;
++	}
+ 	if (dst_port >= PORT_SESS && dst_port < PORT_SESS + 0x10000) {
+ 		return tftp_session(dst_port, data, len);
+ 	}

@@ -2367,3 +2367,17 @@ test permanently: `fastboot flash boot shim/out/ginkgo-v0gz-modem4-audio27.img`
 images kept as rollback: audio26 (`d188da94...`), audio21
 (`b5a06533...`), original boot `tmp/boot-backup.bin`. Wi-Fi association
 is still blocked on the VDEV_START firmware restart.
+
+
+**1000 (2026-12-20): SIM - QMI UIM probe.** The modem (modem=1) boots and
+announces QMI services including `uim` (0xb:1), but nothing initializes
+the SIM: iOS has no baseband/SIM driver in this port, and the kernel had
+no QMI telephony client at all. Added
+`xnu/patches/1000-ginkgo-sim-uim-probe.patch`: capture the UIM service
+node/port from QRTR NEW_SERVER, send one UIM Get Card Status request
+(0x002f, no input TLVs, client id 1 - libqmi's QRTR endpoint allocates
+cids locally, no CTL round-trip), and hex-dump the response TLVs. This
+only proves the modem's UIM stack and the physical SIM; bringing the SIM
+to iOS would need Apple's baseband interface (CommCenter), a much larger
+project. Verified: applies byte-for-byte on the post-0999 tree,
+compiles 0/1.
