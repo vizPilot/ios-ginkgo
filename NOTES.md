@@ -2381,3 +2381,13 @@ only proves the modem's UIM stack and the physical SIM; bringing the SIM
 to iOS would need Apple's baseband interface (CommCenter), a much larger
 project. Verified: applies byte-for-byte on the post-0999 tree,
 compiles 0/1.
+
+
+1000 CI: run `50681243232` (commit `ea69ee2`) success; log shows
+`Applying patch: .../1000-ginkgo-sim-uim-probe.patch`. Kernel
+`xnu/out-1000/kernel.development.sweet` sha256
+`17586beef4e5b29e498699f209013f79c5faf2031e6667cb6385522c270c1db0`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio28.img`
+(len 6549504, sha256 `8a4ddceed62c1bae61d9b1b62c16dba96d4b4dd347e8c04df813b07c57ddf9a9`)
+with `tmp/build_1000audio.py`. Boot it with the SIM inserted and read the
+`uim:` request/response dump (card status TLVs) in the next log pull.
