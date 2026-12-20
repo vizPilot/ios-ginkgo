@@ -2334,3 +2334,13 @@ wma_pre_vdev_start_setup creates a peer for the vdev's own MAC
 (WMI_PEER_TYPE_DEFAULT) before VDEV_START; we only created the AP peer
 after the start response. Verified: applies byte-for-byte on the
 post-0998 tree, compiles 0/1.
+
+
+0999 CI: run `50675539550` (commit `3aa4782`) success; log shows
+`Applying patch: .../0999-ginkgo-wifi-self-peer.patch`. Kernel
+`xnu/out-0999/kernel.development.sweet` sha256
+`cecc942e164a355205a1d21f6bc15b6b2cf1ee8b749b1cf52701c9d420c754ff`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio27.img`
+(sha256 `3c73638f8158f8cb77d3596b1525b05773a6b4a257e7b0ecc08e42d5898a4353`)
+with `tmp/build_0999audio.py`. Boot it and Join: the log shows
+`self peer ok/FAILED` and whether the firmware still restarts on start.
