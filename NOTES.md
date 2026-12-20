@@ -2359,3 +2359,11 @@ hypotheses: the pdev/regulatory initialization qcacld does before a
 connect (regdb download etc.), the channel TLV parameters, or a FW quirk.
 Wi-Fi association is still blocked; each further test is a build + boot
 cycle.
+
+
+**Permanent boot now 0999 (2026-12-20).** User asked to flash the latest
+test permanently: `fastboot flash boot shim/out/ginkgo-v0gz-modem4-audio27.img`
+(kernel 0999, sha256 `3c73638f...`) OKAY, then reboot. Previous permanent
+images kept as rollback: audio26 (`d188da94...`), audio21
+(`b5a06533...`), original boot `tmp/boot-backup.bin`. Wi-Fi association
+is still blocked on the VDEV_START firmware restart.
