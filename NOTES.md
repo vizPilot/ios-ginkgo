@@ -2526,3 +2526,15 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio33.img`
 (sha256 `3cd7c220ed693b8ab810d1debeb1560f77d0d20c6757b3842b258587deda6d24`)
 with `tmp/build_1005audio.py`. Boot with the SIM; the `uim:` dump shows
 the logical channel response and the IMSI read results.
+
+
+**1005 boot (2026-12-21): ICCID again, logical channel refused.** audio33
+with the SIM -> `tmp/logarea43.bin` -> `tmp/uim6-log.txt` (flush #19):
+the working ICCID read (card-slot session, 0x2fe2, no path) succeeded
+again, but Open Logical Channel (0x0042, slot 1 + USIM AID) got the
+7-byte error response, and both IMSI reads (logical-channel session 8,
+card-slot with AID) failed with the same error. So the modem's UIM stack
+reads files on the card session but will not open a logical channel or
+read IMSI for us with these parameters. Further SIM work would need the
+exact session/app state qcril establishes (or the APDU path), and iOS
+still cannot consume the SIM at all (no baseband interface).
