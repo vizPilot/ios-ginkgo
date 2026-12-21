@@ -2405,3 +2405,14 @@ with cid 1, cid 0, no client id (7-byte header) and cid 0x10, each with
 its own txn id, and log each response's txn, to find the framing the
 modem accepts in one boot. Verified: applies byte-for-byte on the
 post-1000 tree, compiles 0/1.
+
+
+1001 CI: attempt 1 failed (runner), attempt 2 run `50822259345` (commit
+`ab36568`) success; log shows `Applying patch: ...
+/1001-ginkgo-sim-uim-variants.patch`. Kernel
+`xnu/out-1001/kernel.development.sweet` sha256
+`96ccba09f66f68dbeb42144f0b845e3d76b6aff4755210c7a9061ad09de5c9a9`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio29.img`
+(sha256 `3e621dbf3d985b9363c8eabafb59c5731b259d50d308bdf7222c17128c589f73`)
+with `tmp/build_1001audio.py`. Boot it with the SIM inserted; the `uim:`
+lines show one response per header variant.
