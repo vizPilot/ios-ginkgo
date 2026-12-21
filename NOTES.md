@@ -2478,3 +2478,16 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio31.img`
 (sha256 `7048e474ac4bf39671dacf03819cefbced93aebd74dad5245997d229ef528d27`)
 with `tmp/build_1003audio.py`. Boot it with the SIM in; the `uim:` dump
 shows the ICCID/IMSI read results.
+
+
+**1003 boot (2026-12-21): card present, but file reads rejected (0x30).**
+audio31 with the SIM -> `tmp/logarea41.bin` -> `tmp/uim4-log.txt`
+(flush #20): Power On slot 2 succeeded this time and the card status again
+shows the card present with USIM applications, but all three Read
+Transparent requests (ICCID under MF, ICCID under USIM, IMSI under USIM)
+were rejected with operation result `result 1, error 0x30`.  So the card
+is up; file access needs a different session/path form (or an APDU
+channel).  Added `xnu/patches/1004-ginkgo-sim-read-variants.patch`: five
+read variants in one boot (card-slot sessions 1 and 2, empty vs MF path,
+the response-in-indication token TLV, and the IMSI AID read).
+Verified: applies byte-for-byte, compiles 0/1.
