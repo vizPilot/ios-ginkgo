@@ -2429,3 +2429,13 @@ detect the inserted SIM (electrical/slot issue, not iOS). Added
 `xnu/patches/1002-ginkgo-sim-uim-power-on.patch`: Power On SIM (0x0031,
 TLV slot) for both slots with 400 ms spacing, then Get Card Status again.
 Verified: applies byte-for-byte, compiles 0/1.
+
+
+1002 CI: run `50826841332` (commit `06b4952`) success; log shows
+`Applying patch: .../1002-ginkgo-sim-uim-power-on.patch`. Kernel
+`xnu/out-1002/kernel.development.sweet` sha256
+`d643039a87623e70bebc150678c74b2facec63fc1998bc4f17f688c15be921b1`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio30.img`
+(sha256 `2bea5f59cb68fdcd4862317396333cac3ed9b4ff207b79bbf81288c12a2886b1`)
+with `tmp/build_1002audio.py`. Boot it with the SIM in and read the
+`uim:` sequence (power on slot 1/2, then card status again).
