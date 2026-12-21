@@ -2468,3 +2468,13 @@ ADF USIM, using the USIM AID seen in the card status
 response is hex-dumped (read result TLV 0x11 + SW1/SW2). ICCID/IMSI are
 BCD, so they are decoded from the dump. Verified: applies byte-for-byte,
 compiles 0/1.
+
+
+1003 CI: run `50880167613` (commit `5da98ab`) success; log shows
+`Applying patch: .../1003-ginkgo-sim-read-iccid-imsi.patch`. Kernel
+`xnu/out-1003/kernel.development.sweet` sha256
+`8e19de28c2267a90ebd665f0056e95fc25526954c68d5b54eecaeed04aae273b`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio31.img`
+(sha256 `7048e474ac4bf39671dacf03819cefbced93aebd74dad5245997d229ef528d27`)
+with `tmp/build_1003audio.py`. Boot it with the SIM in; the `uim:` dump
+shows the ICCID/IMSI read results.
