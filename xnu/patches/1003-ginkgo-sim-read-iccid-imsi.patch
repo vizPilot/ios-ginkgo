@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Mon, 21 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1003: ginkgo SIM - read ICCID and IMSI
+
+After 1002 powered the card on (slot 2) the modem reported it present
+with USIM applications.  Read the card identity with QMI UIM Read
+Transparent (0x0020): session TLV 0x01 {type 0, aid}, file TLV 0x02
+{file id, path}, read TLV 0x03 {offset, length}.  Three reads with 300 ms
+between them: ICCID (0x2fe2) under MF (path 0x3f00), ICCID under ADF USIM
+(path 0x7fff), and IMSI (0x6f07) under ADF USIM, all with the USIM AID
+seen in the card status.  Responses are hex-dumped (read result TLV 0x11
+plus SW1/SW2).
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5853,39 +5853,76 @@
+ static void
+ uim_probe(void)
+ {
+-	uint8_t m[8] = {};
+-	uint16_t t;
++	static const uint8_t usim_aid[] = {
++		0xa0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x02, 0xff, 0x56, 0xf0, 0x01, 0x89, 0x00
++	};
++	/* mid, aid_len, file, path_len, path, read_len, delay before the next */
++	static const struct {
++		uint16_t mid;
++		uint8_t aid_len;
++		uint16_t file;
++		uint8_t path_len;
++		uint16_t path;
++		uint16_t rd_len;
++		uint16_t wait_ms;
++	} probes[] = {
++		{ 0x002F, 0, 0, 0, 0, 0, 100 },              /* card status */
++		{ 0x0031, 0, 0, 0, 0, 0, 400 },              /* power on, slot TLV 2 (the one that worked) */
++		{ 0x002F, 0, 0, 0, 0, 0, 400 },              /* card status again */
++		{ 0x0020, 0, 0x2FE2, 1, 0x3F00, 10, 300 },   /* ICCID under MF */
++		{ 0x0020, 13, 0x2FE2, 1, 0x7FFF, 10, 300 },  /* ICCID under ADF USIM */
++		{ 0x0020, 13, 0x6F07, 1, 0x7FFF, 9, 300 },   /* IMSI under ADF USIM */
++	};
+ 
+ 	if (uim_asked || uim_port == 0) {
+ 		return;
+ 	}
+ 	uim_asked = true;
+-	LOG("t=%u ms: uim: card status/power on to node %u port %x", g_ms, uim_node, uim_port);
+-	/* this modem's QMI-over-QRTR header has no client id (1001: only the 7-byte form answered) */
+-	for (unsigned i = 0; i < 4; i++) {
+-		uint8_t pkt[12];
++	LOG("t=%u ms: uim: probe sequence to node %u port %x", g_ms, uim_node, uim_port);
++	for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
++		uint8_t pkt[64];
+ 		uint32_t n = 7;
+-		uint16_t mid = 0x002F;
++		uint16_t t = uim_txn++;
++
+ 		bzero(pkt, sizeof(pkt));
+-		t = uim_txn++;
+-		if (i == 1 || i == 2) {
+-			mid = 0x0031;              /* Power On SIM, TLV 0x01 slot */
+-			pkt[7] = 0x01;
+-			pkt[8] = 0x01;
+-			pkt[9] = 0x00;
+-			pkt[10] = (uint8_t)i;       /* slot */
+-			n = 11;
+-		}
+ 		pkt[0] = QMI_REQ;
+ 		memcpy(pkt + 1, &t, 2);
+-		memcpy(pkt + 3, &mid, 2);
++		memcpy(pkt + 3, &probes[i].mid, 2);
++		if (probes[i].mid == 0x0031) {
++			pkt[7] = 0x01; pkt[8] = 0x01; pkt[9] = 0x00; pkt[10] = 0x02;
++			n = 11;
++		} else if (probes[i].mid == 0x0020) {
++			/* session: type 0 + aid */
++			uint16_t sl = (uint16_t)(2 + probes[i].aid_len);
++			pkt[n] = 0x01; memcpy(pkt + n + 1, &sl, 2);
++			pkt[n + 3] = 0x00; pkt[n + 4] = probes[i].aid_len;
++			memcpy(pkt + n + 5, usim_aid, probes[i].aid_len);
++			n += 5 + probes[i].aid_len;
++			/* file: id + path */
++			uint16_t fl = (uint16_t)(3 + probes[i].path_len);
++			pkt[n] = 0x02; memcpy(pkt + n + 1, &fl, 2);
++			memcpy(pkt + n + 3, &probes[i].file, 2);
++			pkt[n + 5] = probes[i].path_len;
++			if (probes[i].path_len) {
++				uint8_t pb[2] = { (uint8_t)(probes[i].path >> 8), (uint8_t)probes[i].path };
++				memcpy(pkt + n + 6, pb, 2);
++			}
++			n += 6 + probes[i].path_len;
++			/* read: offset, length */
++			uint16_t rl = 4, zero = 0;
++			pkt[n] = 0x03; memcpy(pkt + n + 1, &rl, 2);
++			memcpy(pkt + n + 3, &zero, 2);
++			memcpy(pkt + n + 5, &probes[i].rd_len, 2);
++			n += 7;
++		} else {
++			uint16_t z = 0;
++			memcpy(pkt + 5, &z, 2);
++		}
+ 		uint16_t l = (uint16_t)(n - 7);
+ 		memcpy(pkt + 5, &l, 2);
+-		LOG("t=%u ms: uim: request txn %u msg %04x (%u B)", g_ms, t, mid, n);
++		LOG("t=%u ms: uim: request txn %u msg %04x (%u B)", g_ms, t, probes[i].mid, n);
+ 		qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
+-		if (i < 3) {
+-			IOSleep(400);
+-		}
++		IOSleep(probes[i].wait_ms);
+ 	}
+ }
+ 

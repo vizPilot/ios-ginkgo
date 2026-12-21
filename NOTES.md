@@ -2453,3 +2453,18 @@ with the SIM inserted -> `tmp/logarea40.bin` -> `tmp/uim3-log.txt`
 So the physical SIM and the modem's UIM stack work; the initial status
 simply needed a Power On (slot index 2 in QMI terms). iOS still cannot
 use the SIM: no baseband/CommCenter interface exists in this port.
+
+
+**1003 (2026-12-21): SIM - read ICCID and IMSI.** To read files from the
+card the QMI UIM interface needs a Read Transparent request (0x0020,
+libqmi qmi-service-uim.json) with three input TLVs: session 0x01
+{session type u8, aid length u8, aid}, file 0x02 {file id u16, path length
+u8, path}, and read information 0x03 {offset u16, length u16}. Added
+`xnu/patches/1003-ginkgo-sim-read-iccid-imsi.patch`: after the working
+card status + Power On slot 2 sequence it reads ICCID (0x2fe2) under MF
+(path 0x3f00), ICCID under ADF USIM (path 0x7fff) and IMSI (0x6f07) under
+ADF USIM, using the USIM AID seen in the card status
+(a0 00 00 00 87 10 02 ff 56 f0 01 89 00) and 300 ms spacing; every
+response is hex-dumped (read result TLV 0x11 + SW1/SW2). ICCID/IMSI are
+BCD, so they are decoded from the dump. Verified: applies byte-for-byte,
+compiles 0/1.
