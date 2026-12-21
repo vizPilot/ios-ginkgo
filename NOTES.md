@@ -2491,3 +2491,13 @@ channel).  Added `xnu/patches/1004-ginkgo-sim-read-variants.patch`: five
 read variants in one boot (card-slot sessions 1 and 2, empty vs MF path,
 the response-in-indication token TLV, and the IMSI AID read).
 Verified: applies byte-for-byte, compiles 0/1.
+
+
+1004 CI: run `50887481979` (commit `3ee758d`) success; log shows
+`Applying patch: .../1004-ginkgo-sim-read-variants.patch`. Kernel
+`xnu/out-1004/kernel.development.sweet` sha256
+`05d058d6d697ad6c41ef9813cedab4b5365a38ffe1e5d6e97e5de54de12f936a`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio32.img`
+(sha256 `f775b22e7da9648538c8247141224b7764e78dc8604deee44d9af1303acdeacc`)
+with `tmp/build_1004audio.py`. Boot with the SIM; the `uim:` lines show
+which read variant is accepted.
