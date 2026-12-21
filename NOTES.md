@@ -2439,3 +2439,17 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio30.img`
 (sha256 `2bea5f59cb68fdcd4862317396333cac3ed9b4ff207b79bbf81288c12a2886b1`)
 with `tmp/build_1002audio.py`. Boot it with the SIM in and read the
 `uim:` sequence (power on slot 1/2, then card status again).
+
+
+**1002 boot (2026-12-21): the modem sees the SIM after Power On.** audio30
+with the SIM inserted -> `tmp/logarea40.bin` -> `tmp/uim3-log.txt`
+(flush #20): after `card status/power on`:
+- txn 2 `Power On SIM` slot 1 -> operation result failure, error 0x1a
+- txn 3 `Power On SIM` slot 2 -> success
+- txn 4 `Get Card Status` -> the card-status TLV (81 bytes) now reports
+  card[0] `card_state 1` (present) with 2 applications whose AIDs are
+  USIM (`a0 00 00 00 87 10 02 ff 56 f0 01 89 ..`) and another USIM/ISIM
+  one, instead of the earlier all-absent result.
+So the physical SIM and the modem's UIM stack work; the initial status
+simply needed a Power On (slot index 2 in QMI terms). iOS still cannot
+use the SIM: no baseband/CommCenter interface exists in this port.
