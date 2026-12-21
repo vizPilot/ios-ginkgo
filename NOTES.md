@@ -2501,3 +2501,18 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio32.img`
 (sha256 `f775b22e7da9648538c8247141224b7764e78dc8604deee44d9af1303acdeacc`)
 with `tmp/build_1004audio.py`. Boot with the SIM; the `uim:` lines show
 which read variant is accepted.
+
+
+**1004 boot (2026-12-21): ICCID READ WORKS.** audio32 with the SIM ->
+`tmp/logarea42.bin` -> `tmp/uim5-log.txt` (flush #19). Variant with
+session type CARD_SLOT_1 (6), no AID, file 0x2fe2, no path, read 10 B:
+operation result success, read result TLV `11 0c 00 0a 00 | 98 65 90 00
+00 70 48 16 74 10`, card result `90 00`. BCD with reversed nibbles:
+ICCID `89560900000784614701`. The other variants (path 0x3f00, slot 2,
+token, IMSI with AID) still failed with error 0x30. So the modem's UIM
+can read the card; the working form is the card-slot session without a
+path. Added `xnu/patches/1005-ginkgo-sim-imsi-logical.patch`: open a
+logical channel (0x0042, slot 1 + USIM AID) and read IMSI (0x6f07, path
+0x7fff) on logical-channel session type 8 (aid field = channel 1), plus
+an IMSI read on the card-slot session with the AID. Verified: applies
+byte-for-byte, compiles 0/1.

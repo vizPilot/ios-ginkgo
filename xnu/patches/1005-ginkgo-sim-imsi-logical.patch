@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Mon, 21 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1005: ginkgo SIM - IMSI via logical channel
+
+1004 read the ICCID: with a card-slot session (type 6), no AID, file
+0x2fe2 and no path, the modem answered SW 9000 and the 10 BCD bytes
+(reversed nibbles -> 89560900000784614701).  The IMSI reads still failed.
+Add an Open Logical Channel (0x0042: slot 1 + USIM AID) and an IMSI read
+on logical-channel session type 8 (the aid field carries channel 1),
+plus an IMSI read on the card-slot session with the AID, all in the same
+boot after the working ICCID read.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5869,11 +5869,10 @@
+ 	} probes[] = {
+ 		{ 0x002F, 0, 0, 0, 0, 0, 0, 0 },                       /* card status */
+ 		{ 0x0031, 0, 0, 0, 0, 0, 0, 0 },                       /* power on slot 2 */
+-		{ 0x0020, 6, 0, 0x2FE2, 0, 0, 10, 0 },                 /* ICCID, card slot 1, no path */
+-		{ 0x0020, 6, 0, 0x2FE2, 1, 0x3F00, 10, 0 },            /* ICCID, card slot 1, MF */
+-		{ 0x0020, 7, 0, 0x2FE2, 1, 0x3F00, 10, 0 },            /* ICCID, card slot 2, MF */
+-		{ 0x0020, 0, 0, 0x2FE2, 1, 0x3F00, 10, 1 },            /* ICCID, primary GW, MF, token */
+-		{ 0x0020, 0, 13, 0x6F07, 1, 0x7FFF, 9, 0 },            /* IMSI, USIM AID */
++		{ 0x0020, 6, 0, 0x2FE2, 0, 0, 10, 0 },                 /* ICCID (works) */
++		{ 0x0042, 0, 13, 0, 0, 0, 0, 0 },                      /* open logical channel, USIM AID */
++		{ 0x0020, 8, 1, 0x6F07, 1, 0x7FFF, 9, 0 },             /* IMSI on logical channel 1 */
++		{ 0x0020, 6, 13, 0x6F07, 1, 0x7FFF, 9, 0 },            /* IMSI, card slot + AID */
+ 	};
+ 
+ 	if (uim_asked || uim_port == 0) {
+@@ -5893,11 +5892,21 @@
+ 		if (probes[i].mid == 0x0031) {
+ 			pkt[7] = 0x01; pkt[8] = 0x01; pkt[9] = 0x00; pkt[10] = 0x02;
+ 			n = 11;
++		} else if (probes[i].mid == 0x0042) {
++			pkt[7] = 0x01; pkt[8] = 0x01; pkt[9] = 0x00; pkt[10] = 0x01;   /* slot 1 */
++			n = 11;
++			uint16_t al = 13;
++			pkt[n] = 0x10; memcpy(pkt + n + 1, &al, 2);
++			pkt[n + 3] = 13;
++			memcpy(pkt + n + 4, usim_aid, 13);
++			n += 17;
+ 		} else if (probes[i].mid == 0x0020) {
++			static const uint8_t chan = 0x01;
++			const uint8_t *aid = probes[i].sess == 8 ? &chan : usim_aid;
+ 			uint16_t sl = (uint16_t)(2 + probes[i].aid_len);
+ 			pkt[n] = 0x01; memcpy(pkt + n + 1, &sl, 2);
+ 			pkt[n + 3] = probes[i].sess; pkt[n + 4] = probes[i].aid_len;
+-			memcpy(pkt + n + 5, usim_aid, probes[i].aid_len);
++			memcpy(pkt + n + 5, aid, probes[i].aid_len);
+ 			n += 5 + probes[i].aid_len;
+ 			uint16_t fl = (uint16_t)(3 + probes[i].path_len);
+ 			pkt[n] = 0x02; memcpy(pkt + n + 1, &fl, 2);
+@@ -5925,7 +5934,7 @@
+ 		LOG("t=%u ms: uim: request txn %u msg %04x sess %u file %04x (%u B)", g_ms, t, probes[i].mid,
+ 		    probes[i].sess, probes[i].file, n);
+ 		qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
+-		IOSleep(400);
++		IOSleep(500);
+ 	}
+ }
+ 
