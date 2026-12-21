@@ -2391,3 +2391,17 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio28.img`
 (len 6549504, sha256 `8a4ddceed62c1bae61d9b1b62c16dba96d4b4dd347e8c04df813b07c57ddf9a9`)
 with `tmp/build_1000audio.py`. Boot it with the SIM inserted and read the
 `uim:` request/response dump (card status TLVs) in the next log pull.
+
+
+**1000 boot (2026-12-21): UIM answers, request rejected.** audio28 ->
+`tmp/logarea38.bin` -> `tmp/uim-log.txt` (flush #34): `uim service inst 1
+node 0 port 32`, `card status request`, and a response
+`02 01 00 2f 00 07 00 | 02 04 00 01 00 02 00` = msg 0x002f, operation
+result TLV with result 1 (failure), error 2. So the modem's UIM service
+is reachable and the SIM stack is alive, but the request (8-byte header
+with client id 1, no TLVs) was rejected. Added
+`xnu/patches/1001-ginkgo-sim-uim-variants.patch`: send the same request
+with cid 1, cid 0, no client id (7-byte header) and cid 0x10, each with
+its own txn id, and log each response's txn, to find the framing the
+modem accepts in one boot. Verified: applies byte-for-byte on the
+post-1000 tree, compiles 0/1.

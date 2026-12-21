@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Mon, 21 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1001: ginkgo SIM - try the QMI header variants
+
+The 0x002f card status request got a UIM reply (operation result
+failure, error 2), so the service is reachable but rejected it.  The
+QMI-over-QRTR request header may or may not carry the client id byte:
+send the same request with cid 1, cid 0, no client id (7-byte header)
+and cid 0x10, each with its own transaction id, and log the transaction
+id of every response, so one boot shows which framing the modem accepts.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5834,7 +5834,9 @@
+ 	}
+ 	memcpy(&msg, d + 3, 2);
+ 	memcpy(&l, d + 5, 2);
+-	LOG("t=%u ms: uim: response msg %04x tlv len %u total %u", g_ms, msg, l, len);
++	uint16_t txn = 0;
++	memcpy(&txn, d + 1, 2);
++	LOG("t=%u ms: uim: response txn %u msg %04x tlv len %u total %u", g_ms, txn, msg, l, len);
+ 	for (uint32_t i = 0; i < len && i < 112; i += 16) {
+ 		LOG("t=%u ms: uim: %03x: %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x",
+ 		    g_ms, i, d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4], d[i + 5], d[i + 6], d[i + 7],
+@@ -5854,14 +5856,25 @@
+ 		return;
+ 	}
+ 	uim_asked = true;
+-	t = uim_txn++;
+-	m[0] = QMI_REQ;
+-	memcpy(m + 1, &t, 2);
+-	memcpy(m + 3, &msg, 2);
+-	memcpy(m + 5, &z, 2);
+-	m[7] = 0x01;                               /* client id */
+-	LOG("t=%u ms: uim: card status request to node %u port %x", g_ms, uim_node, uim_port);
+-	qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, m, sizeof(m));
++	LOG("t=%u ms: uim: card status variants to node %u port %x", g_ms, uim_node, uim_port);
++	/* the QMI-over-QRTR header may or may not carry a client id: try both */
++	static const int8_t cids[] = { 1, 0, -1, 0x10 };
++	for (unsigned i = 0; i < sizeof(cids) / sizeof(cids[0]); i++) {
++		uint32_t n = 8;
++		t = uim_txn++;
++		bzero(m, sizeof(m));
++		m[0] = QMI_REQ;
++		memcpy(m + 1, &t, 2);
++		memcpy(m + 3, &msg, 2);
++		memcpy(m + 5, &z, 2);
++		if (cids[i] >= 0) {
++			m[7] = (uint8_t)cids[i];
++		} else {
++			n = 7;                     /* no client id in the header */
++		}
++		LOG("t=%u ms: uim: request txn %u cid %d (%u B)", g_ms, t, cids[i], n);
++		qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, m, n);
++	}
+ }
+ 
+ static bool
