@@ -2516,3 +2516,13 @@ logical channel (0x0042, slot 1 + USIM AID) and read IMSI (0x6f07, path
 0x7fff) on logical-channel session type 8 (aid field = channel 1), plus
 an IMSI read on the card-slot session with the AID. Verified: applies
 byte-for-byte, compiles 0/1.
+
+
+1005 CI: run `50890653754` (commit `03b4c4e`) success; log shows
+`Applying patch: .../1005-ginkgo-sim-imsi-logical.patch`. Kernel
+`xnu/out-1005/kernel.development.sweet` sha256
+`9132b9eda31186aa43c9be71824e3df1e2c3d18967a0d02056c8761d2fc373c5`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio33.img`
+(sha256 `3cd7c220ed693b8ab810d1debeb1560f77d0d20c6757b3842b258587deda6d24`)
+with `tmp/build_1005audio.py`. Boot with the SIM; the `uim:` dump shows
+the logical channel response and the IMSI read results.
