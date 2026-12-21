@@ -2416,3 +2416,16 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio29.img`
 (sha256 `3e621dbf3d985b9363c8eabafb59c5731b259d50d308bdf7222c17128c589f73`)
 with `tmp/build_1001audio.py`. Boot it with the SIM inserted; the `uim:`
 lines show one response per header variant.
+
+
+**1001 boot (2026-12-21): no client id; card reported absent.** audio29 ->
+`tmp/logarea39.bin` -> `tmp/uim2-log.txt` (flush #19). Four variants of
+the 0x002f request: cid 1, cid 0 and cid 0x10 all got the operation-result
+failure (error 2), while the **7-byte header with no client id** got a
+real success (result 0) with a card-status TLV: 4 index fields 0xffff,
+card count 2, and both card entries `card_state 0` = absent. So the
+modem's QMI framing here carries no client id, and the modem does not
+detect the inserted SIM (electrical/slot issue, not iOS). Added
+`xnu/patches/1002-ginkgo-sim-uim-power-on.patch`: Power On SIM (0x0031,
+TLV slot) for both slots with 400 ms spacing, then Get Card Status again.
+Verified: applies byte-for-byte, compiles 0/1.

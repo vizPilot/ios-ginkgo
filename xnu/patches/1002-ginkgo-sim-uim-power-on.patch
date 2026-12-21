@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Mon, 21 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1002: ginkgo SIM - power on both slots, then ask again
+
+1001 showed the modem's QMI-over-QRTR header takes no client id (only
+the 7-byte form got a real answer) and the card status TLV reports two
+slots, both card_state 0 (absent).  Power On SIM (0x0031, TLV 0x01 slot)
+for slots 1 and 2 with 400 ms between requests, then Get Card Status
+again, so one boot shows whether the modem then detects the inserted
+card.  Also dump only the bytes the packet carries.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5838,9 +5838,13 @@
+ 	memcpy(&txn, d + 1, 2);
+ 	LOG("t=%u ms: uim: response txn %u msg %04x tlv len %u total %u", g_ms, txn, msg, l, len);
+ 	for (uint32_t i = 0; i < len && i < 112; i += 16) {
+-		LOG("t=%u ms: uim: %03x: %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x",
+-		    g_ms, i, d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4], d[i + 5], d[i + 6], d[i + 7],
+-		    d[i + 8], d[i + 9], d[i + 10], d[i + 11], d[i + 12], d[i + 13], d[i + 14], d[i + 15]);
++		uint32_t n = MIN(16u, len - i);
++		char line[64];
++		uint32_t o = 0;
++		for (uint32_t k = 0; k < n; k++) {
++			o += snprintf(line + o, sizeof(line) - o, "%02x%s", d[i + k], (k % 2) ? " " : "");
++		}
++		LOG("t=%u ms: uim: %03x: %s", g_ms, i, line);
+ 	}
+ }
+ 
+@@ -5850,30 +5854,38 @@
+ uim_probe(void)
+ {
+ 	uint8_t m[8] = {};
+-	uint16_t t, msg = 0x002F, z = 0;
++	uint16_t t;
+ 
+ 	if (uim_asked || uim_port == 0) {
+ 		return;
+ 	}
+ 	uim_asked = true;
+-	LOG("t=%u ms: uim: card status variants to node %u port %x", g_ms, uim_node, uim_port);
+-	/* the QMI-over-QRTR header may or may not carry a client id: try both */
+-	static const int8_t cids[] = { 1, 0, -1, 0x10 };
+-	for (unsigned i = 0; i < sizeof(cids) / sizeof(cids[0]); i++) {
+-		uint32_t n = 8;
++	LOG("t=%u ms: uim: card status/power on to node %u port %x", g_ms, uim_node, uim_port);
++	/* this modem's QMI-over-QRTR header has no client id (1001: only the 7-byte form answered) */
++	for (unsigned i = 0; i < 4; i++) {
++		uint8_t pkt[12];
++		uint32_t n = 7;
++		uint16_t mid = 0x002F;
++		bzero(pkt, sizeof(pkt));
+ 		t = uim_txn++;
+-		bzero(m, sizeof(m));
+-		m[0] = QMI_REQ;
+-		memcpy(m + 1, &t, 2);
+-		memcpy(m + 3, &msg, 2);
+-		memcpy(m + 5, &z, 2);
+-		if (cids[i] >= 0) {
+-			m[7] = (uint8_t)cids[i];
+-		} else {
+-			n = 7;                     /* no client id in the header */
++		if (i == 1 || i == 2) {
++			mid = 0x0031;              /* Power On SIM, TLV 0x01 slot */
++			pkt[7] = 0x01;
++			pkt[8] = 0x01;
++			pkt[9] = 0x00;
++			pkt[10] = (uint8_t)i;       /* slot */
++			n = 11;
++		}
++		pkt[0] = QMI_REQ;
++		memcpy(pkt + 1, &t, 2);
++		memcpy(pkt + 3, &mid, 2);
++		uint16_t l = (uint16_t)(n - 7);
++		memcpy(pkt + 5, &l, 2);
++		LOG("t=%u ms: uim: request txn %u msg %04x (%u B)", g_ms, t, mid, n);
++		qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
++		if (i < 3) {
++			IOSleep(400);
+ 		}
+-		LOG("t=%u ms: uim: request txn %u cid %d (%u B)", g_ms, t, cids[i], n);
+-		qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, m, n);
+ 	}
+ }
+ 
