@@ -2560,3 +2560,15 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio34.img`
 (sha256 `4aa06c76efab936399e1cf0a58cd44279bdf8e8b0f04c42c3205c0c0d49cd2fd`)
 with `tmp/build_1006audio.py`. Boot with the SIM; the dump shows the GSM
 path reads and the APDU responses.
+
+
+**1006 boot (2026-12-22): ICCID only; IMSI and APDUs refused.** audio34
+with the SIM -> `tmp/logarea44.bin` -> `tmp/uim7-log.txt` (flush #20):
+the card-slot ICCID read succeeded again (txn 3), but the IMSI reads with
+the GSM path (3f00/7f20) and the USIM ADF path, and all four Send APDU
+requests (SELECT MF / DF GSM / EF IMSI / READ BINARY on slot 1, channel
+0), got only the 7-byte error response. So this modem's UIM stack lets us
+power the card and read ICCID on the card session, but refuses IMSI
+reads, logical channels and raw APDUs with these parameters. Further
+progress would need the exact application/session state qcril sets up;
+iOS still cannot consume the SIM at all (no baseband interface).
