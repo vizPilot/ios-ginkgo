@@ -2549,3 +2549,14 @@ session with path 0x3f00/0x7f20 (DF GSM) and with the USIM ADF path
 0x7fff; then raw APDUs through Send APDU (0x3b, slot 1, channel 0):
 SELECT MF, SELECT DF GSM, SELECT EF IMSI, READ BINARY 9. All responses
 are dumped. Verified: applies byte-for-byte, compiles 0/1.
+
+
+1006 CI: attempts 1-3 failed (runner), attempt 4 run `51179014395`
+(commit `1fed147`) success; log shows `Applying patch: ...
+/1006-ginkgo-sim-imsi-apdu.patch`. Kernel
+`xnu/out-1006/kernel.development.sweet` sha256
+`ff5290a2d4bfae179b2c429738b3a49261a95f5e0bd5dddac4bac9b49547412e`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio34.img`
+(sha256 `4aa06c76efab936399e1cf0a58cd44279bdf8e8b0f04c42c3205c0c0d49cd2fd`)
+with `tmp/build_1006audio.py`. Boot with the SIM; the dump shows the GSM
+path reads and the APDU responses.
