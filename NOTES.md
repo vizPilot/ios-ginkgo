@@ -2538,3 +2538,14 @@ reads files on the card session but will not open a logical channel or
 read IMSI for us with these parameters. Further SIM work would need the
 exact session/app state qcril establishes (or the APDU path), and iOS
 still cannot consume the SIM at all (no baseband interface).
+
+
+**1006 (2026-12-22): SIM - IMSI by GSM path and raw APDUs.** Also fixed a
+real bug in the read-TLV builder: with `path_len 1` it wrote two path
+bytes and overwrote the next TLV, so the MF-path variants of 1003-1005
+had never actually been sent correctly. Added
+`xnu/patches/1006-ginkgo-sim-imsi-apdu.patch`: IMSI read on the card-slot
+session with path 0x3f00/0x7f20 (DF GSM) and with the USIM ADF path
+0x7fff; then raw APDUs through Send APDU (0x3b, slot 1, channel 0):
+SELECT MF, SELECT DF GSM, SELECT EF IMSI, READ BINARY 9. All responses
+are dumped. Verified: applies byte-for-byte, compiles 0/1.
