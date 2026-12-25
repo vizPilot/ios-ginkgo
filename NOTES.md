@@ -2635,3 +2635,14 @@ On slot 2 -> wait 800 ms -> status -> ICCID (session 6, 0x2fe2, no path,
 10 B) -> IMSI (session 6, 0x6f07, path 00 3f 20 7f, 9 B); UIM dump limit
 raised from 112 to 256 bytes so the full 122-byte card status is logged.
 Verified: applies byte-for-byte, compiles 0/1.
+
+
+1008 CI: attempt 1 run `51803708234` failed (runner), attempt 2 run
+`51805672033` (commit `15e683c`) success; log shows
+`Applying patch: .../1008-ginkgo-sim-identity-clean.patch`. Kernel
+`xnu/out-1008/kernel.development.sweet` sha256
+`2235229d81305f5b55f453ab02bed2aaefb2d03f7a26618d5115e4be6ff8c526`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio36.img`
+(sha256 `6a1a057635824f0f014f2a4e10e51d332de7c63835ba35f858a1a112badd151a`)
+with `tmp/build_1008audio.py`. Boot with the SIM to confirm the clean
+sequence logs full card status plus the successful ICCID/IMSI reads.
