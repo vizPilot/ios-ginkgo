@@ -2594,3 +2594,14 @@ state) -> ICCID and IMSI reads on the qmicli-style provisioning session
 and card-slot session with LE paths -> Open Logical Channel -> raw APDUs
 (SELECT MF, DF GSM, EF IMSI, READ BINARY 9) on slot 2 and slot 1. Every
 response is hex-dumped. Verified: applies byte-for-byte, compiles 0/1.
+
+
+1007 CI: run `51800042363` (commit `26d1eed`) success; log shows
+`Applying patch: .../1007-ginkgo-sim-apdu-framing.patch`. Kernel
+`xnu/out-1007/kernel.development.sweet` sha256
+`d4b8e460b1cb75704f9c614ff47143a66b1ac992bdc99403b49a892b33574695`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio35.img`
+(sha256 `bc1b43ad89cfa3728ba580266b4925375ad9f884ece51f9d578934facffa40eb`)
+with `tmp/build_1007audio.py`. Boot with the SIM; the dump shows the
+post-power-on card status/PIN state, the LE-path read transparent results
+and the framed APDU/Open Logical Channel responses.
