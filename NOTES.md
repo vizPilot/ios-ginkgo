@@ -2646,3 +2646,22 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio36.img`
 (sha256 `6a1a057635824f0f014f2a4e10e51d332de7c63835ba35f858a1a112badd151a`)
 with `tmp/build_1008audio.py`. Boot with the SIM to confirm the clean
 sequence logs full card status plus the successful ICCID/IMSI reads.
+
+
+**1008 boot (2026-12-25): clean ICCID+IMSI sequence confirmed.** audio36
+with the SIM -> `tmp/logarea46.bin` -> `tmp/uim9-log.txt` (flush #27):
+- txn1 status before card: all absent (as expected);
+- txn2 Power On slot 2: success;
+- txn3 status after (full 128 B now logged, 122 B TLV captured): card0
+  present (state 1), 2 applications:
+  USIM type 2 AID `a0 00 00 00 87 10 02 ff 56 f0 01 89 00 00 01 ff`,
+  ISIM type 5 AID `a0 00 00 00 87 10 04 ff 56 f0 01 89 00 00 01 ff`;
+  app state 1, personalization state 0/feature 0x0b, PIN1/PIN2 state 0
+  with 0 retries (no PIN lock); card1 absent;
+- txn4 ICCID (session 6, 0x2fe2, no path): read result `0a 00 98 65 90
+  00 00 70 48 16 74 10`, SW 9000 -> `89560900000784614701`;
+- txn5 IMSI (session 6, 0x6f07, path bytes 00 3f 20 7f): read result
+  `09 00 08 79 03 90 00 87 64 41 07`, SW 9000 -> skip 3 BCD digits ->
+  `730090078461470`.
+So the SIM probe is complete for ICCID and IMSI using the modem UIM QMI
+path.  iOS still has no baseband/CommCenter integration to consume it.
