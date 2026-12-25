@@ -2572,3 +2572,25 @@ power the card and read ICCID on the card session, but refuses IMSI
 reads, logical channels and raw APDUs with these parameters. Further
 progress would need the exact application/session state qcril sets up;
 iOS still cannot consume the SIM at all (no baseband interface).
+
+
+**1007 (2026-12-23): SIM framing bugs fixed - qmicli path encoding + APDU/OLC arrays.**
+Reviewing 1005/1006 revealed request-framing mistakes that invalidated the
+IMSI/APDU conclusions:
+- QMI UIM Read Transparent file paths are 16-bit words in little-endian
+  byte order (`3F00` -> `00 3F`); 1006 sent them big-endian. libqmi's
+  `qmicli --uim-read-transparent` uses session type 0
+  (PRIMARY_GW_PROVISIONING) with an empty AID and a path that lists the
+  directory/file words (`0x3F00,0x7F20,0x6F07` -> file id 0x6f07, path
+  bytes 00 3f 20 7f).
+- `Send APDU` (0x003b) and `Open Logical Channel` (0x0042) array TLVs
+  carry an inner size prefix (guint16 / guint8); 1006 omitted it, which
+  is why the modem answered error 1 (malformed message), not a card
+  rejection.
+
+Added `xnu/patches/1007-ginkgo-sim-apdu-framing.patch`: Get Card Status ->
+Power On slot 2 -> wait 800 ms -> Get Card Status (with application/PIN
+state) -> ICCID and IMSI reads on the qmicli-style provisioning session
+and card-slot session with LE paths -> Open Logical Channel -> raw APDUs
+(SELECT MF, DF GSM, EF IMSI, READ BINARY 9) on slot 2 and slot 1. Every
+response is hex-dumped. Verified: applies byte-for-byte, compiles 0/1.
