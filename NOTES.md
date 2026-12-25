@@ -2605,3 +2605,33 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio35.img`
 with `tmp/build_1007audio.py`. Boot with the SIM; the dump shows the
 post-power-on card status/PIN state, the LE-path read transparent results
 and the framed APDU/Open Logical Channel responses.
+
+
+**1007 boot (2026-12-25): ICCID + IMSI BOTH READ.** audio35 with the SIM ->
+`tmp/logarea45.bin` -> `tmp/uim8-log.txt` (flush #30):
+- status before Power On still all-absent; Power On slot 2 success;
+- status after (txn 3, 122 B, dump capped at 112) reports card present with
+  two applications: USIM AID `a0 00 00 00 87 10 02 ff 56 f0 01 89 00 00 01 ff`
+  (type 2) and ISIM AID `a0 00 00 00 87 10 04 ff 56 f0 01 89 00 00 01 ff`
+  (type 5), state byte 1, no PIN-required flag;
+- txn 6 Read Transparent, session 6 (CARD_SLOT_1), no AID, file 0x6f07,
+  path bytes `00 3f 20 7f` (LE words 3F00/7F20), 9 bytes: result success,
+  read result `09 00 08 79 03 90 00 87 64 41 07`, card result `90 00`.
+  Low-nibble-first BCD = `809730090078461470`; ModemManager confirms
+  EF_IMSI has a length byte + parity nibble, so discard the first 3 digits:
+  **IMSI = 730090078461470** (MCC 730 Chile, MNC 09; matches ICCID suffix
+  78461470). ICCID from 1004 remains `89560900000784614701`.
+- still failed: ICCID with session 0/empty AID (error 3), IMSI with
+  session 0/6 plus AID/provisioning variants (3 or 0x30), Open Logical
+  Channel 0x42 correctly framed (0x30), all Send APDU 0x3b correctly
+  framed on slot 2 and slot 1 (0x30).  So the modem's working form is the
+  card-slot session without AID and a little-endian path.
+- qmicli reference: `uim-read-transparent` uses session 0 PRIMARY_GW_
+  PROVISIONING and packs each path word low byte first; ModemManager
+  `uim_get_imsi_ready` (mm-sim-qmi.c) skips 3 chars after BCD conversion.
+
+Added `xnu/patches/1008-ginkgo-sim-identity-clean.patch`: status -> Power
+On slot 2 -> wait 800 ms -> status -> ICCID (session 6, 0x2fe2, no path,
+10 B) -> IMSI (session 6, 0x6f07, path 00 3f 20 7f, 9 B); UIM dump limit
+raised from 112 to 256 bytes so the full 122-byte card status is logged.
+Verified: applies byte-for-byte, compiles 0/1.
