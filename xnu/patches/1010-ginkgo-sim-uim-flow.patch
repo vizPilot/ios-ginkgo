@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sat, 26 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1010: ginkgo SIM - one outstanding UIM QMI transaction
+
+1009 sent all 55 UIM requests back-to-back from uim_probe while IOSleep
+prevented glink_poll from processing RX packets / recycling RX intents with
+RX_DONE. The modem UIM service only answered 19 of the 55 requests (txns
+1..18 and 33); the telemetry showed 90 RESUME_TX flow-control events.
+
+Drive the UIM probe as a state machine from radio_poll (once per ms):
+send the next request only after its response has arrived in uim_rx (with
+an 800 ms timeout), then wait 250/800/250 ms around Power On and 8 ms
+between file reads. This keeps a single QMI transaction outstanding and
+lets GLINK flow control run normally while reading all 52 SIM files.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -733,8 +733,9 @@
+ }
+ 
+ static uint32_t uim_node, uim_port;
+-static bool uim_asked;
+-static uint16_t uim_txn = 1;
++static bool uim_waiting;
++static unsigned uim_idx, uim_next_ms;
++static uint16_t uim_txn = 1, uim_last_txn;
+ 
+ static void
+ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -5836,6 +5837,9 @@
+ 	memcpy(&l, d + 5, 2);
+ 	uint16_t txn = 0;
+ 	memcpy(&txn, d + 1, 2);
++	if (txn == uim_last_txn && uim_waiting) {
++		uim_waiting = false;
++	}
+ 	LOG("t=%u ms: uim: response txn %u msg %04x tlv len %u total %u", g_ms, txn, msg, l, len);
+ 	for (uint32_t i = 0; i < len && i < 640; i += 16) {
+ 		uint32_t n = MIN(16u, len - i);
+@@ -5863,7 +5867,7 @@
+ 	};
+ 	/* mid, sess, aid (0 none, 1 USIM, 2 ISIM), file, path_len,
+ 	 * path (LE 16-bit words), record no, read/record length, name */
+-	static const struct {
++	static const struct uim_step {
+ 		uint16_t mid;
+ 		uint8_t sess;
+ 		uint8_t aid;
+@@ -5873,7 +5877,10 @@
+ 		uint16_t rec_no;
+ 		uint16_t rd_len;
+ 		const char *name;
+-	} probes[] = {
++	} steps[] = {
++		{ 0x002F, 0, 0, 0, 0, {0}, 0, 0, "CARD-STATUS" },
++		{ 0x0031, 0, 0, 0, 0, {0}, 0, 0, "POWER-ON-SLOT2" },
++		{ 0x002F, 0, 0, 0, 0, {0}, 0, 0, "CARD-STATUS" },
+ 		{ 0x0020, 6, 0, 0x2FE2, 0, {}, 0, 10, "ICCID" },
+ 		{ 0x0020, 6, 0, 0x6F07, 4, {0x00, 0x3F, 0x20, 0x7F}, 0, 9, "IMSI" },
+ 		{ 0x0020, 6, 0, 0x6F05, 4, {0x00, 0x3F, 0x20, 0x7F}, 0, 0, "GSM-LP" },
+@@ -5928,85 +5935,90 @@
+ 		{ 0x0021, 6, 2, 0x6F04, 0, {}, 1, 0, "AID-ISIM-IMPU-r1" },
+ 	};
+ 
+-	if (uim_asked || uim_port == 0) {
++	if (uim_port == 0 || uim_idx >= sizeof(steps) / sizeof(steps[0])) {
+ 		return;
+ 	}
+-	uim_asked = true;
+-	LOG("t=%u ms: uim: probe sequence to node %u port %x (%u probes)",
+-	    g_ms, uim_node, uim_port, (unsigned)(sizeof(probes) / sizeof(probes[0])));
+-	/* card status before, power on slot 2, wait, card status after */
+-	for (unsigned i = 0; i < 3; i++) {
+-		uint8_t pkt[16];
+-		uint32_t n = 7;
+-		uint16_t t = uim_txn++;
+-		uint16_t mid = (i == 1) ? 0x0031 : 0x002F;
+-
+-		bzero(pkt, sizeof(pkt));
+-		pkt[0] = QMI_REQ;
+-		memcpy(pkt + 1, &t, 2);
+-		memcpy(pkt + 3, &mid, 2);
+-		if (mid == 0x0031) {
+-			pkt[7] = 0x01; pkt[8] = 0x01; pkt[9] = 0x00; pkt[10] = 0x02;
+-			n = 11;
+-		}
+-		uint16_t l = (uint16_t)(n - 7);
+-		memcpy(pkt + 5, &l, 2);
+-		LOG("t=%u ms: uim: request txn %u msg %04x %s (%u B)", g_ms, t, mid,
+-		    mid == 0x0031 ? "POWER-ON-SLOT2" : "CARD-STATUS", n);
+-		qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
+-		IOSleep(mid == 0x0031 ? 800 : 250);
+-	}
+-	for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+-		uint8_t pkt[128];
+-		uint32_t n = 7;
+-		uint16_t t = uim_txn++;
+-		const uint8_t *aid = NULL;
+-		uint8_t aid_len = 0;
+-
+-		if (probes[i].aid == 1) {
++	if (uim_waiting) {
++		if (g_ms >= uim_next_ms + 800) {
++			LOG("t=%u ms: uim: timeout txn %u, continuing", g_ms, uim_last_txn);
++			uim_waiting = false;
++			uim_idx++;
++			uim_next_ms = g_ms + 10;
++		}
++		return;
++	}
++	if (g_ms < uim_next_ms) {
++		return;
++	}
++	/* One outstanding QMI transaction at a time: the modem UIM service drops
++	 * replies when a burst of requests arrives before we can recycle GLINK
++	 * RX intents with RX_DONE (1009 only got 19 of 55 responses). */
++	const struct uim_step *p = &steps[uim_idx];
++	uint8_t pkt[128];
++	uint32_t n = 7;
++	uint16_t t = uim_txn++;
++	const uint8_t *aid = NULL;
++	uint8_t aid_len = 0;
++	uint16_t delay = (uim_idx == 0) ? 250 : (uim_idx == 1) ? 800 :
++	                 (uim_idx == 2) ? 250 : 8;
++
++	bzero(pkt, sizeof(pkt));
++	pkt[0] = QMI_REQ;
++	memcpy(pkt + 1, &t, 2);
++	memcpy(pkt + 3, &p->mid, 2);
++	if (p->mid == 0x002F) {
++		/* Get Card Status: no input TLVs */
++	} else if (p->mid == 0x0031) {
++		pkt[7] = 0x01; pkt[8] = 0x01; pkt[9] = 0x00; pkt[10] = 0x02;
++		n = 11;
++	} else {
++		if (p->aid == 1) {
+ 			aid = usim_aid; aid_len = 16;
+-		} else if (probes[i].aid == 2) {
++		} else if (p->aid == 2) {
+ 			aid = isim_aid; aid_len = 16;
+ 		}
+-		bzero(pkt, sizeof(pkt));
+-		pkt[0] = QMI_REQ;
+-		memcpy(pkt + 1, &t, 2);
+-		memcpy(pkt + 3, &probes[i].mid, 2);
+ 		uint16_t sl = (uint16_t)(2 + aid_len);
+ 		pkt[n] = 0x01; memcpy(pkt + n + 1, &sl, 2);
+-		pkt[n + 3] = probes[i].sess; pkt[n + 4] = aid_len;
++		pkt[n + 3] = p->sess; pkt[n + 4] = aid_len;
+ 		if (aid_len) {
+ 			memcpy(pkt + n + 5, aid, aid_len);
+ 		}
+ 		n += 5 + aid_len;
+-		uint16_t fl = (uint16_t)(3 + probes[i].path_len);
++		uint16_t fl = (uint16_t)(3 + p->path_len);
+ 		pkt[n] = 0x02; memcpy(pkt + n + 1, &fl, 2);
+-		memcpy(pkt + n + 3, &probes[i].file, 2);
+-		pkt[n + 5] = probes[i].path_len;
+-		memcpy(pkt + n + 6, probes[i].path, probes[i].path_len);
+-		n += 6 + probes[i].path_len;
+-		if (probes[i].mid == 0x0020) {
++		memcpy(pkt + n + 3, &p->file, 2);
++		pkt[n + 5] = p->path_len;
++		memcpy(pkt + n + 6, p->path, p->path_len);
++		n += 6 + p->path_len;
++		if (p->mid == 0x0020) {
+ 			uint16_t rl = 4, zero = 0;
+ 			pkt[n] = 0x03; memcpy(pkt + n + 1, &rl, 2);
+ 			memcpy(pkt + n + 3, &zero, 2);
+-			memcpy(pkt + n + 5, &probes[i].rd_len, 2);
++			memcpy(pkt + n + 5, &p->rd_len, 2);
+ 			n += 7;
+-		} else if (probes[i].mid == 0x0021) {
++		} else if (p->mid == 0x0021) {
+ 			uint16_t rl = 4;
+ 			pkt[n] = 0x03; memcpy(pkt + n + 1, &rl, 2);
+-			memcpy(pkt + n + 3, &probes[i].rec_no, 2);
+-			memcpy(pkt + n + 5, &probes[i].rd_len, 2);
++			memcpy(pkt + n + 3, &p->rec_no, 2);
++			memcpy(pkt + n + 5, &p->rd_len, 2);
+ 			n += 7;
+ 		}
+-		uint16_t l = (uint16_t)(n - 7);
+-		memcpy(pkt + 5, &l, 2);
++	}
++	uint16_t l = (uint16_t)(n - 7);
++	memcpy(pkt + 5, &l, 2);
++	if (p->mid == 0x002F || p->mid == 0x0031) {
++		LOG("t=%u ms: uim: request txn %u msg %04x %s (%u B)",
++		    g_ms, t, p->mid, p->name, n);
++	} else {
+ 		LOG("t=%u ms: uim: request txn %u msg %04x %s sess %u aid %u file %04x path %u rec %u len %u (%u B)",
+-		    g_ms, t, probes[i].mid, probes[i].name, probes[i].sess, aid_len,
+-		    probes[i].file, probes[i].path_len, probes[i].rec_no,
+-		    probes[i].rd_len, n);
+-		qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
+-		IOSleep(150);
++		    g_ms, t, p->mid, p->name, p->sess, aid_len, p->file,
++		    p->path_len, p->rec_no, p->rd_len, n);
+ 	}
++	qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
++	uim_last_txn = t;
++	uim_waiting = true;
++	uim_idx++;
++	uim_next_ms = g_ms + delay;
+ }
+ 
+ static bool
