@@ -2767,3 +2767,22 @@ Built verified temp image `shim/out/ginkgo-v0gz-modem4-audio39.img` sha256
 `9a23ed0bd178b87a38a804f577bd4662bc329ef8ba2ee2c3ffc28e1ad7e7745b`
 with `tmp/build_1011audio.py`. Next: ask confirmation for temporary boot
 with SIM, pull `logarea49`, decode with `tmp/decode_sim_files.py`.
+
+
+**1011 boot (2026-12-26): 52/52 responses, 30 OK; PLMNsel/FPLMN decoded,
+AID provisioning still blocked.** User confirmed boot; phone was already in
+fastboot, `audio39` booted OKAY 0.360 s. User returned to OrangeFox;
+`tmp/logarea49.bin` -> `tmp/uim12-log.txt` (flush #15, 293727 bytes).
+- GSM-PLMNsel (0x0020, 120 B) decoded 36 PLMNs (730/0, 722/3, 716/1,
+  334/0, 724/0, 310/4, 748/0, 748/1, ...); GSM-FPLMN (12 B) 4 entries
+  (730/0, 730/0, 730/2, 730/2). Confirms transparent reads fix.
+- `0x0038` Change Provisioning Session with slot=2 returned error 1
+  (`QMI_ERR_NO_EFFECT`), so all session-0 AID reads returned error 3 and
+  non-provisioning session 4 with AID returned error 0x30 (48).
+Added `xnu/patches/1012-ginkgo-sim-apdu-probe.patch`: retries `0x0038`
+with slot=1/session=4, session 0 + AID with explicit ADF path (3F00/7FFF
+and 7FFF), Open Logical Channel (0x0042) with full 16 B AID, and raw
+Send APDU (0x003B) SELECT AID / SELECT EF / READ BINARY on basic channel
+for slots 1 and 2, with exact IDL TLVs (including 1-byte TLV lengths and
+channel ID TLV 0x10, which 1005-1007 omitted). Signature
+`uim: request txn N msg MMMM NAME slot S aid A ch C file FFFF (N B)`.
