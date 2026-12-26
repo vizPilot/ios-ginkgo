@@ -2665,3 +2665,29 @@ with the SIM -> `tmp/logarea46.bin` -> `tmp/uim9-log.txt` (flush #27):
   `730090078461470`.
 So the SIM probe is complete for ICCID and IMSI using the modem UIM QMI
 path.  iOS still has no baseband/CommCenter integration to consume it.
+
+
+Added `xnu/patches/1009-ginkgo-sim-more-files.patch`: keeps the verified
+1008 status/Power On/status + ICCID/IMSI sequence and adds 52 probes in
+one boot (card-slot session 6, no AID, LE paths): DF GSM transparent
+(LP, HPPLMN, SST, GID1/2, PUCT, SPN, BCCH, ACC, LOCI, AD, Phase) and
+records (PLMNsel, FPLMN, ECC via attributes + Read Record 1 len 0), DF
+TELECOM records (MSISDN, SMSP, ADN, FDN, LND attrs + Read Record 1 len
+0; SMSS transparent), ADF USIM via path 00 3F FF 7F without AID (LI,
+IMSI, UST, PLMNwAcT lists, PSLOCI, LOCI, AD, EPSLOCI, ECC) and full
+16-byte USIM/ISIM AID session variants (USIM IMSI/UST; ISIM IMPI, DOMAIN,
+IST, IMPU attrs + record 1). Response hex dump limit raised 256 -> 640 B.
+Verified: applies byte-for-byte on verify1008, compiles 0/1, strings in
+the CI kernel include the new probe names.
+
+
+1009 CI: attempt 1 run `51959050589` (commit `9ad9983`) success; log shows
+`Applying patch: .../1009-ginkgo-sim-more-files.patch` (the 4 skipped
+patches are the usual unrelated iobuffermemd/skywalk/syntax_checker/
+TrustCache ones). Kernel `xnu/out-1009/kernel.development.sweet` sha256
+`c1651a72ef94f0b13a9b8a3fc58fe698acfc84947b79dcddfa68efd54f54ba64`.
+Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio37.img`
+(sha256 `c3d1c4f50cdd3fc739b652f2ac4c611f777988fa26d375e56c05840a91f7d1c7`)
+with `tmp/build_1009audio.py`. Next: ask user confirmation for temporary
+`fastboot boot` with the SIM, then pull logarea47 and decode; parser
+helper `tmp/parse_uim10.py` maps txn names and prints results/attrs.
