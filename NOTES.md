@@ -2759,3 +2759,11 @@ Session (0x0038) with full 16-byte USIM/ISIM AIDs from Card Status
 followed by 11 USIM + 7 ISIM probes on session 0 (PRIMARY_GW_PROVISIONING)
 and 3 non-provisioning session 4 fallbacks. CI watcher
 `tmp/retry_ci_1011.sh` (`tmp/ci1011-retry.log`) running.
+1011 CI success on attempt 1: run `51969984400` (head `0d26185`),
+kernel `xnu/out-1011/kernel.development.sweet` sha256
+`502f73a16605ddf82c437ff975671ca1d70273ebfc2e943a6cd70244188c1df4`
+(strings include `ACT-PROV-USIM`, `USIM-IMSI`, `ISIM-IMPI`, `GSM-PLMNsel`).
+Built verified temp image `shim/out/ginkgo-v0gz-modem4-audio39.img` sha256
+`9a23ed0bd178b87a38a804f577bd4662bc329ef8ba2ee2c3ffc28e1ad7e7745b`
+with `tmp/build_1011audio.py`. Next: ask confirmation for temporary boot
+with SIM, pull `logarea49`, decode with `tmp/decode_sim_files.py`.
