@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sat, 26 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1012: ginkgo SIM - APDU / logical channel / AID path probes
+
+1011 got 52/52 UIM responses, but Change Provisioning Session (0x0038)
+with slot=2 returned error 1 and all AID session 0 reads returned error 3.
+Explore the remaining ADF USIM access paths with the exact IDL TLVs:
+0x0038 with slot=1 or session type 4, session 0 + 16-byte AID plus
+explicit ADF path (3F00/7FFF or 7FFF), Open Logical Channel (0x0042)
+with full AID, and raw Send APDU (0x003B) SELECT AID / SELECT EF /
+READ BINARY on basic channel for slots 1 and 2. Keep the 30 working
+DF GSM / DF TELECOM reads from 1011 as a baseline.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5908,31 +5908,23 @@
+ 		{ 0x0024, 6, 0, 0x6F44, 4, {0x00, 0x3F, 0x10, 0x7F}, 0, 0, "TEL-LND-attr" },
+ 		{ 0x0021, 6, 0, 0x6F44, 4, {0x00, 0x3F, 0x10, 0x7F}, 1, 0, "TEL-LND-r1" },
+ 		{ 0x0020, 6, 0, 0x6F43, 4, {0x00, 0x3F, 0x10, 0x7F}, 0, 0, "TEL-SMSS" },
+-		/* Activate primary GW provisioning for USIM AID (slot 2) */
+-		{ 0x0038, 0, 1, 0, 0, {}, 2, 1, "ACT-PROV-USIM" },
+-		{ 0x0020, 0, 1, 0x6F05, 0, {}, 0, 0, "USIM-LI" },
+-		{ 0x0020, 0, 1, 0x6F07, 0, {}, 0, 0, "USIM-IMSI" },
+-		{ 0x0020, 0, 1, 0x6F38, 0, {}, 0, 0, "USIM-UST" },
+-		{ 0x0020, 0, 1, 0x6F60, 0, {}, 0, 0, "USIM-PLMNwAcT" },
+-		{ 0x0020, 0, 1, 0x6F61, 0, {}, 0, 0, "USIM-OPLMNwAcT" },
+-		{ 0x0020, 0, 1, 0x6F62, 0, {}, 0, 0, "USIM-HPLMNwAcT" },
+-		{ 0x0020, 0, 1, 0x6F73, 0, {}, 0, 0, "USIM-PSLOCI" },
+-		{ 0x0020, 0, 1, 0x6F7E, 0, {}, 0, 0, "USIM-LOCI" },
+-		{ 0x0020, 0, 1, 0x6FAD, 0, {}, 0, 0, "USIM-AD" },
+-		{ 0x0020, 0, 1, 0x6FE3, 0, {}, 0, 0, "USIM-EPSLOCI" },
+-		{ 0x0020, 0, 1, 0x6FB7, 0, {}, 0, 0, "USIM-ECC" },
+-		/* Activate primary GW provisioning for ISIM AID (slot 2) */
+-		{ 0x0038, 0, 2, 0, 0, {}, 2, 1, "ACT-PROV-ISIM" },
+-		{ 0x0020, 0, 2, 0x6F02, 0, {}, 0, 0, "ISIM-IMPI" },
+-		{ 0x0020, 0, 2, 0x6F03, 0, {}, 0, 0, "ISIM-DOMAIN" },
+-		{ 0x0020, 0, 2, 0x6F07, 0, {}, 0, 0, "ISIM-IST" },
+-		{ 0x0020, 0, 2, 0x6F04, 0, {}, 0, 0, "ISIM-IMPU" },
+-		{ 0x0024, 0, 2, 0x6F04, 0, {}, 0, 0, "ISIM-IMPU-attr" },
+-		{ 0x0021, 0, 2, 0x6F04, 0, {}, 1, 0, "ISIM-IMPU-r1" },
+-		/* Fallback: non-provisioning slot 1 session with AID */
+-		{ 0x0020, 4, 1, 0x6F07, 0, {}, 0, 0, "NP-USIM-IMSI" },
+-		{ 0x0020, 4, 1, 0x6F38, 0, {}, 0, 0, "NP-USIM-UST" },
+-		{ 0x0020, 4, 2, 0x6F02, 0, {}, 0, 0, "NP-ISIM-IMPI" },
++		/* 1012: try provisioning sessions, explicit ADF path, logical channel,
++		 * and raw APDUs to access ADF USIM/ISIM (Card Status AIDs are 16 B). */
++		{ 0x0038, 0, 1, 0, 0, {}, 1, 1, "ACT-PROV-USIM-s1" },
++		{ 0x0020, 0, 1, 0x6F07, 0, {}, 0, 9, "PROV-USIM-IMSI" },
++		{ 0x0038, 4, 1, 0, 0, {}, 2, 1, "ACT-NP-USIM-s2" },
++		{ 0x0020, 4, 1, 0x6F07, 0, {}, 0, 9, "NP4-USIM-IMSI" },
++		{ 0x0020, 0, 1, 0x6F07, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 9, "PROV-USIM-IMSI-path" },
++		{ 0x0020, 0, 1, 0x6F07, 2, {0xFF, 0x7F}, 0, 9, "PROV-USIM-IMSI-rel" },
++		{ 0x0020, 6, 0, 0x6F07, 2, {0xFF, 0x7F}, 0, 9, "CARD-USIM-IMSI-rel" },
++		{ 0x0042, 2, 1, 0, 0, {}, 0, 0, "OPEN-LC-USIM-s2" },
++		{ 0x0042, 1, 1, 0, 0, {}, 0, 0, "OPEN-LC-USIM-s1" },
++		{ 0x003B, 2, 3, 0, 0, {}, 0, 0, "APDU-SEL-USIM-s2" },
++		{ 0x003B, 2, 4, 0x6F07, 0, {}, 0, 0, "APDU-SEL-IMSI" },
++		{ 0x003B, 2, 5, 0, 0, {}, 0, 9, "APDU-RD-IMSI" },
++		{ 0x003B, 1, 3, 0, 0, {}, 0, 0, "APDU-SEL-USIM-s1" },
++		{ 0x003B, 1, 4, 0x6F07, 0, {}, 0, 0, "APDU-SEL-IMSI-s1" },
++		{ 0x003B, 1, 5, 0, 0, {}, 0, 9, "APDU-RD-IMSI-s1" },
+ 	};
+ 
+ 
+@@ -5961,7 +5953,9 @@
+ 	const uint8_t *aid = NULL;
+ 	uint8_t aid_len = 0;
+ 	uint16_t delay = (uim_idx == 0) ? 250 : (uim_idx == 1) ? 800 :
+-	                 (uim_idx == 2) ? 250 : 8;
++	                 (uim_idx == 2) ? 250 :
++	                 (p->mid == 0x0038 || p->mid == 0x0042) ? 120 :
++	                 (p->mid == 0x003B) ? 60 : 8;
+ 
+ 	bzero(pkt, sizeof(pkt));
+ 	pkt[0] = QMI_REQ;
+@@ -5997,7 +5991,64 @@
+ 			uim_last_txn = t;
+ 			uim_waiting = true;
+ 			uim_idx++;
+-			uim_next_ms = g_ms + 80;
++			uim_next_ms = g_ms + 120;
++			return;
++		}
++		if (p->mid == 0x0042 || p->mid == 0x003B) {
++			/* Open Logical Channel (0x0042): slot, AID (u8 len), FCI.
++			 * Send APDU (0x003B): slot, APDU (u16 len), channel id.
++			 * p->sess = slot, p->aid = AID/APDU selector,
++			 * p->rec_no = channel id, p->rd_len = FCI / read length. */
++			if (p->mid == 0x0042) {
++				uint16_t al = (uint16_t)(1 + aid_len);
++				pkt[n] = 0x01; pkt[n + 1] = 1;
++				pkt[n + 3] = p->sess; n += 4;
++				pkt[n] = 0x10; memcpy(pkt + n + 1, &al, 2);
++				pkt[n + 3] = aid_len;
++				memcpy(pkt + n + 4, aid, aid_len);
++				n += 4 + aid_len;
++				pkt[n] = 0x11; pkt[n + 1] = 1;
++				pkt[n + 3] = (uint8_t)p->rd_len; n += 4;
++			} else {
++				uint8_t apdu[24];
++				uint8_t al = 0;
++				uint16_t tl;
++				uint16_t one = 1;
++				if (p->aid == 3) {
++					apdu[0] = 0x00; apdu[1] = 0xA4; apdu[2] = 0x04;
++					apdu[3] = 0x00; apdu[4] = aid_len;
++					memcpy(apdu + 5, aid, aid_len);
++					al = (uint8_t)(5 + aid_len);
++				} else if (p->aid == 4) {
++					uint8_t hi = (uint8_t)(p->file >> 8), lo = (uint8_t)p->file;
++					apdu[0] = 0x00; apdu[1] = 0xA4; apdu[2] = 0x02;
++					apdu[3] = 0x00; apdu[4] = 0x02;
++					apdu[5] = hi; apdu[6] = lo;
++					al = 7;
++				} else if (p->aid == 5) {
++					apdu[0] = 0x00; apdu[1] = 0xB0; apdu[2] = 0x00;
++					apdu[3] = 0x00; apdu[4] = (uint8_t)p->rd_len;
++					al = 5;
++				}
++				pkt[n] = 0x01; pkt[n + 1] = 1;
++				pkt[n + 3] = p->sess; n += 4;
++				tl = (uint16_t)(2 + al);
++				pkt[n] = 0x02; memcpy(pkt + n + 1, &tl, 2);
++				memcpy(pkt + n + 3, &al, 2);
++				memcpy(pkt + n + 5, apdu, al);
++				n += 5 + al;
++				pkt[n] = 0x10; memcpy(pkt + n + 1, &one, 2);
++				pkt[n + 3] = p->rec_no; n += 4;
++			}
++			uint16_t l = (uint16_t)(n - 7);
++			memcpy(pkt + 5, &l, 2);
++			LOG("t=%u ms: uim: request txn %u msg %04x %s slot %u aid %u ch %u file %04x (%u B)",
++			    g_ms, t, p->mid, p->name, p->sess, aid_len, p->rec_no, p->file, n);
++			qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
++			uim_last_txn = t;
++			uim_waiting = true;
++			uim_idx++;
++			uim_next_ms = g_ms + delay;
+ 			return;
+ 		}
+ 		uint16_t sl = (uint16_t)(2 + aid_len);
