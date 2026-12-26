@@ -2720,3 +2720,12 @@ with at most one outstanding UIM transaction. `uim_rx()` clears
 applies byte-for-byte on `tmp/verify1010/xnu`, compiles 0/1. CI watcher
 `tmp/retry_ci_1010.sh` (`tmp/ci1010-retry.log`), attempt 1 run
 `51966755522` pending.
+1009 CI success on attempt 1: run `51966755522` (head `4096767`),
+kernel `xnu/out-1010/kernel.development.sweet` sha256
+`0ab2c92cda8b50ed94c127aec6a47a1a6f91429ff598c7dfa002d4e7791775d8`
+(strings include `uim: timeout txn %u, continuing`). Built verified temp
+image `shim/out/ginkgo-v0gz-modem4-audio38.img` sha256
+`47da093c8d86510e98eed04f7eef7354c8f2a756e9697c57317b876b84a46ac4`
+with `tmp/build_1010audio.py`. Next: ask user confirmation for temporary
+`fastboot boot` with SIM, then pull `logarea48` with Windows-native
+`adb.exe` and decode with `tmp/decode_sim_files.py`.
