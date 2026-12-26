@@ -2729,3 +2729,33 @@ image `shim/out/ginkgo-v0gz-modem4-audio38.img` sha256
 with `tmp/build_1010audio.py`. Next: ask user confirmation for temporary
 `fastboot boot` with SIM, then pull `logarea48` with Windows-native
 `adb.exe` and decode with `tmp/decode_sim_files.py`.
+
+
+**1010 boot (2026-12-26): 55/55 UIM responses, 30 files OK.** User asked us
+to run `fastboot boot` from fastboot directly (Windows platform-tools
+`fastboot.exe`, `1803370c fastboot`) with SIM; `audio38` booted OKAY in
+0.358 s. User returned to OrangeFox; `tmp/logarea48.bin` pulled via
+Windows-native `adb.exe` -> `tmp/uim11-log.txt` (flush #11, 282935 bytes).
+One-outstanding-transaction state machine works: all 55 requests got
+responses (no timeouts), 30 SW=9000:
+- DF GSM: ICCID `89560900000784614701`, IMSI `730090078461470`, SPN "WOM",
+  LP `040801ff`, HPPLMN=1, SST 15 B, GID1/2 empty, PUCT=0000, BCCH empty,
+  ACC=0001, LOCI TMSI `441be345` LAI `37f0900020`, AD `00ffff02`, Phase=3.
+- DF TELECOM: MSISDN record alpha "MSISDN", number field empty (no MSISDN
+  provisioned); SMSP record alpha "SMSC", param_ind `f1`, SMSC number
+  `+56964100020` (BCD `91 65 69 14 00 20 f0`); ADN/FDN/LND record 1 empty;
+  SMSS `28ff`; FCI: MSISDN 60 B desc 4221, SMSP 80 B, ADN 6000 B, FDN 380 B,
+  LND 380 B desc 4621.
+Errors (25): `GSM-PLMNsel`/`GSM-FPLMN` FCI desc `4121` = transparent, so
+Read Record (0x0021) returned error 3; `GSM-ECC` absent; ADF USIM via path
+`00 3F FF 7F` on session 6 (CARD_SLOT_1) returned error 3; AID probes on
+session 6 returned error `0x30` (48, AID not valid for CARD_SLOT session).
+
+Added `xnu/patches/1011-ginkgo-sim-aid-session.patch` (commit `0d26185`,
+verified byte-for-byte on `tmp/verify1011/xnu`, compiles 0/1): PLMNsel and
+FPLMN switched to Read Transparent (0x0020); new Change Provisioning
+Session (0x0038) with full 16-byte USIM/ISIM AIDs from Card Status
+(TLV 0x01 `{sess_type=0, activate=1}`, TLV 0x10 `{slot=2, aid_len, aid}`)
+followed by 11 USIM + 7 ISIM probes on session 0 (PRIMARY_GW_PROVISIONING)
+and 3 non-provisioning session 4 fallbacks. CI watcher
+`tmp/retry_ci_1011.sh` (`tmp/ci1011-retry.log`) running.
