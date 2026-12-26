@@ -2691,3 +2691,32 @@ Built verified temp-boot image `shim/out/ginkgo-v0gz-modem4-audio37.img`
 with `tmp/build_1009audio.py`. Next: ask user confirmation for temporary
 `fastboot boot` with the SIM, then pull logarea47 and decode; parser
 helper `tmp/parse_uim10.py` maps txn names and prints results/attrs.
+
+
+**1009 boot (2026-12-26): 19 of 55 UIM responses; flow-control bottleneck.**
+User booted `audio37` with SIM and returned to OrangeFox recovery. WSL
+could not see the phone (`usbipd` not bound), so pulled the log with a
+Windows-native `adb.exe` from Google's `platform-tools-latest-windows.zip`
+(`C:\Users\vicen\AppData\Local\Temp\opencode\pt\platform-tools\adb.exe`):
+`adb exec-out "dd if=/dev/block/by-name/userdata bs=512 skip=52236993 count=8193"`
+-> `tmp/logarea47.bin` -> `tmp/uim10-log.txt` (flush #22, 274272 bytes).
+All 19 responses were SW=9000: ICCID `89560900000784614701`, IMSI
+`730090078461470`, SPN `"WOM"` (GSM 7-bit `57 4f 4d`), SST 15 B, LP
+`040801ff`, HPPLMN=1, ACC=0001, LOCI TMSI `441be345`, AD `00ffff02`,
+Phase=3, GID1/2 empty, PUCT=0000, PLMNsel FCI 120 B / 5 records of 24 B,
+TEL-LND-r1 empty. `tmp/decode_sim_files.py` decodes requests/responses
+(ICCID/IMSI/SPN/SST/UST/LOCI/AD/PLMN/FCI).
+Cause of missing 36 responses: `uim_probe()` sent all 55 QMI requests
+back-to-back with `IOSleep()` between the first three, so `glink_poll()`
+could not process RX packets or recycle GLINK RX intents with RX_DONE;
+telemetry showed 90 RESUME_TX events and only txns 1..18 + 33 answered.
+
+Added `xnu/patches/1010-ginkgo-sim-uim-flow.patch` (commit `4096767`):
+`uim_probe()` is now a state machine driven from `radio_poll()` once per ms
+with at most one outstanding UIM transaction. `uim_rx()` clears
+`uim_waiting` on `uim_last_txn`; delays: 250/800/250 ms around Power On,
+8 ms between file reads, 800 ms timeout per transaction. All 55 steps
+(status, power-on, status, 52 file probes) are in one table. Verified:
+applies byte-for-byte on `tmp/verify1010/xnu`, compiles 0/1. CI watcher
+`tmp/retry_ci_1010.sh` (`tmp/ci1010-retry.log`), attempt 1 run
+`51966755522` pending.
