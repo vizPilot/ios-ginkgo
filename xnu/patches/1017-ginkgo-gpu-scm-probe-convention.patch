@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: vizPilot <vizpilot@local>
 Date: Sat, 26 Dec 2026 00:00:00 -0300
-Subject: [PATCH] 1014: ginkgo GPU - probe SMC64/SMC32 convention, skip cold-boot PIL shutdown
+Subject: [PATCH] 1017: ginkgo GPU - probe SMC64/SMC32 convention, skip cold-boot PIL shutdown
 
 The GPU+touch boot stopped at "zap: smc shutdown..." and no TopazGPU
 line followed, while launchd and other CPUs kept logging: the GPU init
