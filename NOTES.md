@@ -2892,3 +2892,22 @@ on logical channel 2 (SELECT EF by FID + READ BINARY `00 B0` + READ RECORD
 `00 B2`) to read ADF ISIM 6F02/6F03/6F04/6F07/6F06, and probes extra
 DF GSM / ADF USIM EFs plus DF TELECOM EF.SDN. CI watcher
 `tmp/retry_ci_1016.sh` (`tmp/ci1016-retry.log`) running.
+
+**GPU/userland integration from MomenMM/ios-ginkgo (2026-12-27).** User
+approved bringing all GPU work: fork `ginkgo` head `bcd6ad4` (fork of
+`ecbea38`) cherry-picked onto our `ginkgo` as commits `4a4e133`
+(userland Mesa/EAGL build CI), `7bc0d5b`, `0c899d0` (Mesa patch/drm path
+fixes), `1ea3858` (EAGL timing hooks), `60a9063` (GPU SMC convention +
+exec-inject diagnostics), then `0273256` renumbered the two kernel patches
+to `xnu/patches/1017-ginkgo-gpu-scm-probe-convention.patch` (SMC64/SMC32
+probe + skip cold-boot PIL_SHUTDOWN in `TopazAdreno.cpp`) and
+`xnu/patches/1018-ginkgo-exec-inject-diagnostics.patch` (`kern_exec.c`).
+Both verified clean on `tmp/verify1017/xnu` and local compile 0/2 failed
+(`tmp/cc1017`). Userland CI run `52135800324` on head `0273256`:
+**success** (Mesa OSMesa + injection libraries). 1016-only xnu run
+`52133922980` was cancelled by GitHub after 15m queue ("job was not
+acquired by Runner of type hosted" - macOS arm64 capacity), so a combined
+xnu CI retry for head `0273256` (1016+1017+1018) is running via
+`tmp/retry_ci_1017.sh` / `tmp/ci1017-retry.log`. Next: once green, build
+temp image `ginkgo-v0gz-modem4-audio43.img` with `tmp/build_1016audio.py`,
+confirm boot with user, then decode `tmp/logarea53.bin`.
