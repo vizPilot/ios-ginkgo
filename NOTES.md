@@ -2871,3 +2871,24 @@ Built verified temp image `shim/out/ginkgo-v0gz-modem4-audio42.img` sha256
 `a13941b944284767de5454c7f2514ec57f4bf128855f639124272ccef79b53ce`
 with `tmp/build_1015audio.py`. Next: ask confirmation for temporary boot
 with SIM, pull `logarea52`, decode with `tmp/decode_sim_files.py`.
+
+
+**1015 boot (2026-12-27): 79/102 OK, 102/102 responses.** User confirmed boot;
+`audio42` OKAY 0.351 s. `tmp/logarea52.bin` -> `tmp/uim15-log.txt` (flush #24,
+330435 bytes). Newly read: ADN r6..10 empty, SMS r2..3 empty, EXT3..6 FCI +
+r1 (EXT7..9 SW=6a82), GSM-CNL 24 B transparent all FF (empty carrier
+whitelist). Card Status confirms both USIM (type 2) and ISIM (type 5) apps
+READY with 16-byte AIDs; `0x0042 OPEN-LC-ISIM` (slot 1) returned
+**Channel ID 2, SW 9000**, but `0x0038` activation of ISIM AID on session
+0 or 2 returned QMI_ERR_INTERNAL (3) even after DEACT-PROV-USIM, so ISIM
+files stayed unreachable via provisioning sessions (sess 8 = INVALID_ARG 48).
+Fixed `parse_fci()` in `tmp/decode_sim_files.py`: TLV `0x82` = `[42/46, 21,
+rec_size_hi, rec_size_lo, num_records]`, `0x8a 01 05` is constant and NOT
+the record count (e.g. ADN 200 rec x 30 B, SMS 15 rec x 176 B, ECC 5 x 20).
+Also fixed APDU response TLV 0x10 (u16 len + data/SW) parsing.
+Added `xnu/patches/1016-ginkgo-sim-isim-apdu.patch` (commit `8d8b9b5`,
+compiled 0/1, verified on `tmp/verify1016/xnu`): uses `0x003B Send APDU`
+on logical channel 2 (SELECT EF by FID + READ BINARY `00 B0` + READ RECORD
+`00 B2`) to read ADF ISIM 6F02/6F03/6F04/6F07/6F06, and probes extra
+DF GSM / ADF USIM EFs plus DF TELECOM EF.SDN. CI watcher
+`tmp/retry_ci_1016.sh` (`tmp/ci1016-retry.log`) running.
