@@ -2864,3 +2864,10 @@ GSM-CNL uses Read Transparent; tries ISIM activation after deactivating
 session 0, on SECONDARY_GW_PROVISIONING (sess 2) and logical channel (8);
 sweeps ADN r6..10 and EXT3..9. CI watcher `tmp/retry_ci_1015.sh`
 (`tmp/ci1015-retry.log`) running.
+1015 CI success on attempt 1: run `52127787349` (head `a5bb18d`),
+kernel `xnu/out-1015/kernel.development.sweet` sha256
+`c61df85142ac3aef0d92d7a42533d7930b849e18c614373ddac0ac868cd6a7e9`.
+Built verified temp image `shim/out/ginkgo-v0gz-modem4-audio42.img` sha256
+`a13941b944284767de5454c7f2514ec57f4bf128855f639124272ccef79b53ce`
+with `tmp/build_1015audio.py`. Next: ask confirmation for temporary boot
+with SIM, pull `logarea52`, decode with `tmp/decode_sim_files.py`.
