@@ -2841,3 +2841,26 @@ Built verified temp image `shim/out/ginkgo-v0gz-modem4-audio41.img` sha256
 `786ce28e47d21f36599e4853b5aa5435600fcc4795905d86fc38b96ab4c65156`
 with `tmp/build_1014audio.py`. Next: ask confirmation for temporary boot
 with SIM, pull `logarea51`, decode with `tmp/decode_sim_files.py`.
+
+
+**1014 boot (2026-12-27): 63/80 OK, 80/80 responses.** User confirmed boot;
+`audio41` OKAY 0.355 s (re-extracted `fastboot.exe` from platform-tools.zip
+after temp cleanup). `tmp/logarea51.bin` -> `tmp/uim14-log.txt` (flush #22,
+324923 bytes). Newly read:
+- DF TELECOM: MSISDN r2 empty, SMSP r2 empty, ADN r2..5 empty, FDN/LND r2..3
+  empty, EF.SMS (6F3C) FCI 2640 B desc 4221 / r1 176 B status 00 (empty),
+  EF.EXT1 (6F4A) FCI 130 B / r1 13 B, EF.EXT2 (6F4B) FCI 65 B / r1 13 B.
+- DF GSM: EF.CNL (6F32) FCI 24 B desc **4121** = transparent (Read Record
+  returned INTERNAL 3).
+- ADF USIM: SPN "WOM", UST bits `1fca147ca3f6010000021000`, ECC 3 records:
+  r1 133 "Policia", r2 131 "Ambulancia", r3 132 "Bomberos" (r4 SW=6a83).
+  USIM-ARR ACCESS_DENIED (82), PLMNwAcT/CNL NOT_PROVISIONED (16), PCSCF
+  SW=6a82. Rebinding session 0 from USIM to ISIM with `0x0038` returned
+  INTERNAL (3), so ISIM files stayed 6a82.
+Fixed EPSLOCI TAI decoding in `tmp/decode_sim_files.py` and added CNL/SMS/
+ECC-rN decoders. Added `xnu/patches/1015-ginkgo-sim-cnl-isim.patch`
+(commit `a5bb18d`, compiled 0/1, verified on `tmp/verify1015/xnu`):
+GSM-CNL uses Read Transparent; tries ISIM activation after deactivating
+session 0, on SECONDARY_GW_PROVISIONING (sess 2) and logical channel (8);
+sweeps ADN r6..10 and EXT3..9. CI watcher `tmp/retry_ci_1015.sh`
+(`tmp/ci1015-retry.log`) running.
