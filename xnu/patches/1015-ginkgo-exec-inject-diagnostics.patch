@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sat, 26 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1015: ginkgo exec - log topaz_inject config and DYLD match results
+
+The last boot logged "topaz: backboardd starts without
+DYLD_INSERT_LIBRARIES": either the topaz_inject boot arg was not
+parsed, the exec name/namelen did not match the configured words, or
+the injected variable did not survive into the new image. Log the
+parse result and converted config, skip reasons, each program's name
+and length with the match result, and the DYLD/OS_ACTIVITY variables
+present in backboardd's exec environment.
+---
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5625,6 +5625,7 @@
+  */
+ static char exec_inject_conf[512];
+ static int exec_inject_loaded;
++static int exec_inject_skip_logged;
+ SYSCTL_STRING(_kern, OID_AUTO, exec_inject, CTLFLAG_RW | CTLFLAG_LOCKED, exec_inject_conf, sizeof(exec_inject_conf),
+     "LIBRARY NAME... [; LIBRARY NAME...]: programs started with the library inserted");
+ 
+@@ -5634,10 +5635,13 @@
+ 	const char *name, *p;
+ 	size_t namelen, used;
+ 	bool any = false;
++	char shown[64];
+ 
+ 	if (!exec_inject_loaded) {
+ 		char arg[sizeof(exec_inject_conf)];
+-		if (exec_inject_conf[0] == 0 && PE_parse_boot_argn("topaz_inject", arg, sizeof(arg))) {
++		int parsed = PE_parse_boot_argn("topaz_inject", arg, sizeof(arg));
++
++		if (exec_inject_conf[0] == 0 && parsed) {
+ 			for (char *c = arg; *c != 0; c++) {
+ 				if (*c == ',') {
+ 					*c = ' ';
+@@ -5646,13 +5650,28 @@
+ 			strlcpy(exec_inject_conf, arg, sizeof(exec_inject_conf));
+ 		}
+ 		exec_inject_loaded = 1;
++		printf("topaz: inject parse=%d conf='%s'\n", parsed, exec_inject_conf);
+ 	}
+ 	p = exec_inject_conf;
+ 	if (*p == 0 || imgp->ip_ndp == NULL) {
++		if (!exec_inject_skip_logged) {
++			exec_inject_skip_logged = 1;
++			printf("topaz: inject skip conf=%d ndp=%p\n", *p != 0, imgp->ip_ndp);
++		}
+ 		return false;
+ 	}
+ 	name = imgp->ip_ndp->ni_cnd.cn_nameptr;
+ 	namelen = imgp->ip_ndp->ni_cnd.cn_namelen;
++	{
++		size_t n = (name != NULL && namelen < sizeof(shown) - 1) ? namelen : 0;
++		if (name != NULL && n == 0 && namelen != 0) {
++			n = sizeof(shown) - 1;
++		}
++		if (name != NULL) {
++			memcpy(shown, name, n);
++		}
++		shown[n] = 0;
++	}
+ 	used = strlcpy(env, "DYLD_INSERT_LIBRARIES=", size);
+ 	while (*p != 0) {
+ 		const char *library;
+@@ -5672,7 +5691,7 @@
+ 			while (*p != 0 && *p != ' ' && *p != ';') {
+ 				p++;
+ 			}
+-			if (!matched && (size_t)(p - word) == namelen && namelen != 0 && liblen != 0 &&
++			if (!matched && name != NULL && (size_t)(p - word) == namelen && namelen != 0 && liblen != 0 &&
+ 			    strncmp(word, name, namelen) == 0) {
+ 				matched = true;
+ 			}
+@@ -5692,6 +5711,8 @@
+ 			any = true;
+ 		}
+ 	}
++	printf("topaz: inject name='%s' len=%lu -> %s\n", shown, (unsigned long)namelen,
++	    any ? env : "no match");
+ 	return any;
+ }
+ 
+@@ -7578,6 +7599,13 @@
+ 					found = strncmp(e, "DYLD_INSERT_LIBRARIES=", 22) == 0;
+ 					e += strnlen(e, (size_t)(end - e)) + 1;
+ 				}
++				printf("topaz: backboardd env %ld bytes:", (long)(end - imgp->ip_endargv));
++				for (e = imgp->ip_endargv; e < end; e += strnlen(e, (size_t)(end - e)) + 1) {
++					if (strncmp(e, "DYLD", 4) == 0 || strncmp(e, "OS_ACTIVITY", 11) == 0) {
++						printf(" [%.*s]", (int)strnlen(e, (size_t)(end - e)), e);
++					}
++				}
++				printf("\n");
+ 				printf("topaz: backboardd starts %s DYLD_INSERT_LIBRARIES\n", found ? "WITH" : "without");
+ 			}
+ #else

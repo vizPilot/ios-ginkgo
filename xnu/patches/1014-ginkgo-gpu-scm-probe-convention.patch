@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sat, 26 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1014: ginkgo GPU - probe SMC64/SMC32 convention, skip cold-boot PIL shutdown
+
+The GPU+touch boot stopped at "zap: smc shutdown..." and no TopazGPU
+line followed, while launchd and other CPUs kept logging: the GPU init
+thread was stuck inside the first SMC call. The old code assumed the
+SMC64 convention (0x40000000) and hardcoded owner 0x42 together with
+it. Match Linux qcom_scm: the SCM function ID is SCM_SIP_FNID
+(owner 0x02000000), probe SCM_SVC_INFO/IS_CALL_AVAIL atomically with
+SMC64 (x0|0x40000000, x1=1, x2=base) and fall back to SMC32, then OR
+the selected SMC64 mask into every call. Resume interrupted SMC calls
+(x0==1) with the session in x6. On cold boot stock/Linux runs
+PIL_INIT_IMAGE -> MEM_SETUP -> AUTH_AND_RESET without a preceding
+PIL_SHUTDOWN, so skip SHUTDOWN before init. Log probe and every SMC
+call arguments and results to locate any remaining hang.
+---
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -76,8 +76,12 @@
+ #define RCG_UPDATE      (1u << 0)
+ #define SRC_GPLL0       5
+ 
+-#define SCM_FN(svc, cmd)    (0x42000000u | ((uint32_t)(svc) << 8) | (uint32_t)(cmd))
++#define SCM_FN(svc, cmd)    (0x02000000u | ((uint32_t)(svc) << 8) | (uint32_t)(cmd))
+ #define SCM_SVC_PIL         0x02
++#define SCM_SVC_INFO        0x06
++#define SCM_IS_CALL_AVAIL   0x01
++#define SCM_SMC64_MASK      0x40000000u
++#define SCM_ATOMIC_MASK     0x80000000u
+ #define PIL_INIT_IMAGE      0x01
+ #define PIL_MEM_SETUP       0x02
+ #define PIL_AUTH_RESET      0x05
+@@ -549,6 +553,62 @@
+ 
+ /* ---------------------------------------------------------------- TrustZone: the zap shader */
+ 
++/*
++ * ginkgo: stock Linux probes whether TrustZone wants SMC64 or SMC32 function IDs
++ * (SCM_SVC_INFO / IS_CALL_AVAIL, atomic) before using scm_call2; adopt the same
++ * convention instead of assuming SMC64 (0x40000000). The old code also sent
++ * PIL_SHUTDOWN before PIL_INIT_IMAGE; stock/Linux only calls shutdown to stop or
++ * deinit an already loaded peripheral, never before a cold-boot init.
++ */
++static int scm_convention;              /* 0 unknown, 1 SMC64, 2 SMC32, -1 unavailable */
++static uint32_t scm_mask;
++
++static uint64_t smc(uint64_t a[8]);
++
++static void
++smc_retry(uint64_t a[8])
++{
++	uint64_t orig[8];
++
++	memcpy(orig, a, sizeof(orig));
++	smc(a);
++	for (int n = 0; (uint32_t)a[0] == 1 && n < 100000; n++) {     /* interrupted: resume with the session in x6 */
++		uint64_t session = a[6];
++		uint64_t again[8] = { 1, orig[1], orig[2], orig[3], orig[4], orig[5], session, orig[7] };
++		memcpy(a, again, sizeof(again));
++		smc(a);
++	}
++}
++
++static void
++scm_probe(void)
++{
++	uint32_t base = SCM_FN(SCM_SVC_INFO, SCM_IS_CALL_AVAIL) | SCM_ATOMIC_MASK;
++	uint64_t a[8] = { base | SCM_SMC64_MASK, 1, base, 0, 0, 0, 0, 0 };
++	uint64_t b[8] = { base, 1, base, 0, 0, 0, 0, 0 };
++
++	IOLog("TopazGPU: scm probe: trying SMC64 x0=%#x x1=%#llx x2=%#x...\n",
++	    base | SCM_SMC64_MASK, a[1], base);
++	smc_retry(a);
++	IOLog("TopazGPU: scm probe: SMC64 -> x0=%#llx x1=%#llx\n", a[0], a[1]);
++	if ((uint32_t)a[0] == 0 && a[1] != 0) {
++		scm_convention = 1;
++		scm_mask = SCM_SMC64_MASK;
++		return;
++	}
++	IOLog("TopazGPU: scm probe: trying SMC32 x0=%#x x1=%#llx x2=%#x...\n", base, b[1], base);
++	smc_retry(b);
++	IOLog("TopazGPU: scm probe: SMC32 -> x0=%#x x1=%#x\n", (uint32_t)b[0], (uint32_t)b[1]);
++	if ((uint32_t)b[0] == 0 && (uint32_t)b[1] != 0) {
++		scm_convention = 2;
++		scm_mask = 0;
++		return;
++	}
++	scm_convention = -1;
++	scm_mask = 0;
++	IOLog("TopazGPU: scm probe: neither SMC64 nor SMC32 works\n");
++}
++
+ static uint64_t
+ smc(uint64_t a[8])
+ {
+@@ -566,18 +626,34 @@
+ static uint64_t
+ scm(uint32_t fn, uint64_t arginfo, uint64_t a, uint64_t b, uint64_t c, uint64_t *res1)
+ {
+-	uint64_t args[8] = { fn, arginfo, a, b, c, 0, 0, 0 };
+-	smc(args);
+-	for (int n = 0; args[0] == 1 && n < 100000; n++) {     /* interrupted: resume with the session in x6 */
+-		uint64_t session = args[6];
+-		uint64_t again[8] = { 1, arginfo, a, b, c, 0, session, 0 };
+-		memcpy(args, again, sizeof(args));
+-		smc(args);
++	uint64_t args[8];
++
++	if (scm_convention == 0) {
++		scm_probe();
++	}
++	if (scm_convention < 0) {
++		if (res1 != NULL) {
++			*res1 = 0;
++		}
++		IOLog("TopazGPU: scm call skipped: no convention for fn %#x\n", fn);
++		return 0xffffffffu;
+ 	}
++	args[0] = fn | scm_mask;
++	args[1] = arginfo;
++	args[2] = a;
++	args[3] = b;
++	args[4] = c;
++	args[5] = 0;
++	args[6] = 0;
++	args[7] = 0;
++	IOLog("TopazGPU: scm call conv=%d x0=%#llx x1=%#llx x2=%#llx x3=%#llx x4=%#llx\n",
++	    scm_convention, args[0], args[1], args[2], args[3], args[4]);
++	smc_retry(args);
++	IOLog("TopazGPU: scm call -> x0=%#llx x1=%#llx\n", args[0], args[1]);
+ 	if (res1 != NULL) {
+-		*res1 = args[1];
++		*res1 = scm_convention == 1 ? args[1] : (uint32_t)args[1];
+ 	}
+-	return args[0];
++	return scm_convention == 1 ? args[0] : (uint32_t)args[0];
+ }
+ 
+ static bool
+@@ -626,9 +702,7 @@
+ 		memcpy(meta.va, mdt, mdt_size);
+ 		sweet_dcache_clean((vm_offset_t)meta.va, (unsigned)mdt_size);
+ 		__asm__ volatile ("dsb sy" ::: "memory");
+-		IOLog("TopazGPU: zap: smc shutdown...\n");
+-		st = scm(SCM_FN(SCM_SVC_PIL, PIL_SHUTDOWN), 1, GPU_PAS_ID, 0, 0, &res);
+-		IOLog("TopazGPU: zap: shutdown -> %llx/%llx\n", st, res);
++		IOLog("TopazGPU: zap: skipping PIL_SHUTDOWN before init (cold-boot stock order)\n");
+ 		IOLog("TopazGPU: zap: smc init_image(meta %#llx)...\n", meta.pa);
+ 		st = scm(SCM_FN(SCM_SVC_PIL, PIL_INIT_IMAGE), 2 | (SCM_ARG_RW << 6), GPU_PAS_ID, meta.pa, 0, &res);
+ 		IOLog("TopazGPU: zap: init_image -> %llx/%llx\n", st, res);
