@@ -146,6 +146,11 @@ static void eagl_leave(struct eagl *e, unsigned offset);
 static long eagl_missing(void *context, unsigned offset);
 #define EAGL_ENTER(context, offset)     eagl_enter(context, offset)
 #define EAGL_LEAVE(context, offset)     eagl_leave(context, offset)
+/* Timing hooks used by the generated table (mkeagl.py). No-op in this build. */
+#define EAGL_TIME_BEGIN                 uint64_t eagl_entry_t0 = mach_absolute_time()
+#define EAGL_TIME_END(offset)           do { (void)eagl_entry_t0; } while (0)
+#define MESA_TIME_BEGIN                 uint64_t mesa_t0 = mach_absolute_time()
+#define MESA_TIME_END                   do { (void)mesa_t0; } while (0)
 
 #define EAGL_GEN_DECLARATIONS
 #include "eagl_gen.h"
