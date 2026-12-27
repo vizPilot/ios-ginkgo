@@ -1,0 +1,78 @@
+name: userland
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ginkgo]
+    paths:
+      - "userland/**"
+      - ".github/workflows/userland.yml"
+
+concurrency:
+  group: userland-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gpu-userland:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deps
+        run: |
+          brew install meson ninja bison flex
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build Mesa (OSMesa, freedreno, iOS 16 arm64)
+        run: |
+          bash userland/mesa/mk-mesa-mac.sh
+          ls -la userland/mesa/build-mesa/out
+
+      - name: Build GPU injection libraries
+        run: |
+          set -e
+          OUT=$PWD/out
+          mkdir -p "$OUT" obj
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CC=$(xcrun --sdk iphoneos -f clang)
+          M=$PWD/userland/mesa/build-mesa/out
+          python3 userland/mkeagl.py userland/gpu/eagl_slots.txt "$M/gl.xml" "$M/exported-gl.txt" \
+            userland/gpu/eagl.c > obj/eagl_gen.h
+          $CC -target arm64-apple-ios16.0 -isysroot "$SDK" -O1 -dynamiclib \
+            -install_name /topaz/lib/libtopaz-gl.dylib -Iobj \
+            -framework CoreFoundation -framework IOKit -framework IOSurface -lobjc \
+            "$M/libOSMesa.8.dylib" -o "$OUT/libtopaz-gl.dylib" \
+            userland/gpu/eagl.c userland/gpu/gl_osmesa.c
+          $CC -target arm64-apple-ios16.0 -isysroot "$SDK" -O1 -dynamiclib \
+            -install_name /topaz/lib/libtopaz-inject.dylib \
+            -framework CoreFoundation -framework IOKit -lobjc \
+            -o "$OUT/libtopaz-inject.dylib" userland/gpu/topaz_inject.c
+          cp "$M/libOSMesa.8.dylib" "$OUT/"
+          cp obj/eagl_gen.h "$OUT/"
+          cp "$M/gl.xml" "$OUT/gl.xml"
+          ls -la "$OUT"
+          for f in "$OUT"/*.dylib; do otool -L "$f"; file "$f"; done
+          nm -gU "$OUT/libtopaz-gl.dylib" | head -20
+
+      - name: Upload userland logs
+        if: always()
+        run: |
+          mkdir -p logs
+          cp userland/mesa/build-mesa/meson-setup.log logs/ 2>/dev/null || true
+          tail -200 userland/mesa/build-mesa/ninja.log > logs/ninja-tail.log 2>/dev/null || true
+          ls -la logs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: userland-buildlogs
+          path: logs/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-userland
+          path: out/

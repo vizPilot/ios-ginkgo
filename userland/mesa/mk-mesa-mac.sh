@@ -6,6 +6,7 @@ VERSION=25.0.7
 SHA256=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
 ROOT=$(cd "$(dirname "$0")" && pwd)
 B=$ROOT/build-mesa
+mkdir -p "$B"
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 CC=$(xcrun --sdk iphoneos -f clang)
 cd "$B"
