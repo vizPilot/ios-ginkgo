@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Sun, 27 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1014: ginkgo SIM - maximal file sweep on ADF USIM/ISIM
+
+1013 got 45/68 UIM responses OK: Change Provisioning Session with slot=1
+activated session 0 for USIM AID and read LI ("espten"), IMSI, UST,
+OPLMNwAcT (27 PLMNs), HPLMNwAcT, PSLOCI, LOCI, AD, EPSLOCI, ECC (133
+"Policia"). Slot=0 returned QMI_ERR_INVALID_ARG (48), so physical slot for
+AID provisioning is 1-based. Drop the failing 1012/1013 experiments and
+sweep additional DF TELECOM (MSISDN/SMSP r2, ADN r2..5, FDN/LND r2..3,
+SMS, EXT1/2), DF GSM (CNL, ARR), full ADF USIM (12 transparent EFs +
+ECC r1..4 + CNL + PCSCF) and ADF ISIM (IMPI, DOMAIN, IST, IMPU) with
+slot=1 provisioning and explicit 3F00/7FFF path.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5908,48 +5908,57 @@
+ 		{ 0x0024, 6, 0, 0x6F44, 4, {0x00, 0x3F, 0x10, 0x7F}, 0, 0, "TEL-LND-attr" },
+ 		{ 0x0021, 6, 0, 0x6F44, 4, {0x00, 0x3F, 0x10, 0x7F}, 1, 0, "TEL-LND-r1" },
+ 		{ 0x0020, 6, 0, 0x6F43, 4, {0x00, 0x3F, 0x10, 0x7F}, 0, 0, "TEL-SMSS" },
+-		/* 1012: try provisioning sessions, explicit ADF path, logical channel,
+-		 * and raw APDUs to access ADF USIM/ISIM (Card Status AIDs are 16 B). */
+-		{ 0x0038, 0, 1, 0, 0, {}, 1, 1, "ACT-PROV-USIM-s1" },
+-		{ 0x0020, 0, 1, 0x6F07, 0, {}, 0, 9, "PROV-USIM-IMSI" },
+-		{ 0x0038, 4, 1, 0, 0, {}, 2, 1, "ACT-NP-USIM-s2" },
+-		{ 0x0020, 4, 1, 0x6F07, 0, {}, 0, 9, "NP4-USIM-IMSI" },
+-		{ 0x0020, 0, 1, 0x6F07, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 9, "PROV-USIM-IMSI-path" },
+-		{ 0x0020, 0, 1, 0x6F07, 2, {0xFF, 0x7F}, 0, 9, "PROV-USIM-IMSI-rel" },
+-		{ 0x0020, 6, 0, 0x6F07, 2, {0xFF, 0x7F}, 0, 9, "CARD-USIM-IMSI-rel" },
+-		{ 0x0042, 2, 1, 0, 0, {}, 0, 0, "OPEN-LC-USIM-s2" },
+-		{ 0x0042, 1, 1, 0, 0, {}, 0, 0, "OPEN-LC-USIM-s1" },
+-		{ 0x003B, 2, 3, 0, 0, {}, 0, 0, "APDU-SEL-USIM-s2" },
+-		{ 0x003B, 2, 4, 0x6F07, 0, {}, 0, 0, "APDU-SEL-IMSI" },
+-		{ 0x003B, 2, 5, 0, 0, {}, 0, 9, "APDU-RD-IMSI" },
+-		{ 0x003B, 1, 3, 0, 0, {}, 0, 0, "APDU-SEL-USIM-s1" },
+-		{ 0x003B, 1, 4, 0x6F07, 0, {}, 0, 0, "APDU-SEL-IMSI-s1" },
+-		{ 0x003B, 1, 5, 0, 0, {}, 0, 9, "APDU-RD-IMSI-s1" },
+-		/* 1013: correct 0x0038 TLV 0x10 length (2 + aid_len) on slot 0 */
+-		{ 0x0038, 0, 1, 0, 0, {}, 0, 1, "ACT-PROV-USIM-slot0" },
+-		{ 0x0020, 0, 1, 0x6F05, 0, {}, 0, 0, "USIM-LI" },
+-		{ 0x0020, 0, 1, 0x6F07, 0, {}, 0, 0, "USIM-IMSI" },
+-		{ 0x0020, 0, 1, 0x6F38, 0, {}, 0, 0, "USIM-UST" },
+-		{ 0x0020, 0, 1, 0x6F60, 0, {}, 0, 0, "USIM-PLMNwAcT" },
+-		{ 0x0020, 0, 1, 0x6F61, 0, {}, 0, 0, "USIM-OPLMNwAcT" },
+-		{ 0x0020, 0, 1, 0x6F62, 0, {}, 0, 0, "USIM-HPLMNwAcT" },
+-		{ 0x0020, 0, 1, 0x6F73, 0, {}, 0, 0, "USIM-PSLOCI" },
+-		{ 0x0020, 0, 1, 0x6F7E, 0, {}, 0, 0, "USIM-LOCI" },
+-		{ 0x0020, 0, 1, 0x6FAD, 0, {}, 0, 0, "USIM-AD" },
+-		{ 0x0020, 0, 1, 0x6FE3, 0, {}, 0, 0, "USIM-EPSLOCI" },
+-		{ 0x0024, 0, 1, 0x6FB7, 0, {}, 0, 0, "USIM-ECC-attr" },
+-		{ 0x0021, 0, 1, 0x6FB7, 0, {}, 1, 0, "USIM-ECC-r1" },
+-		{ 0x0038, 0, 2, 0, 0, {}, 0, 1, "ACT-PROV-ISIM-slot0" },
+-		{ 0x0020, 0, 2, 0x6F02, 0, {}, 0, 0, "ISIM-IMPI" },
+-		{ 0x0020, 0, 2, 0x6F03, 0, {}, 0, 0, "ISIM-DOMAIN" },
+-		{ 0x0020, 0, 2, 0x6F07, 0, {}, 0, 0, "ISIM-IST" },
+-		{ 0x0024, 0, 2, 0x6F04, 0, {}, 0, 0, "ISIM-IMPU-attr" },
+-		{ 0x0021, 0, 2, 0x6F04, 0, {}, 1, 0, "ISIM-IMPU-r1" },
+-		/* Slot-0 logical channel + APDU fallback */
+-		{ 0x0042, 0, 1, 0, 0, {}, 0, 0, "OPEN-LC-USIM-slot0" },
+-		{ 0x003B, 0, 3, 0, 0, {}, 0, 0, "APDU-SEL-USIM-slot0" },
+-		{ 0x003B, 0, 4, 0x6F07, 0, {}, 0, 0, "APDU-SEL-IMSI-slot0" },
+-		{ 0x003B, 0, 5, 0, 0, {}, 0, 9, "APDU-RD-IMSI-slot0" },
++		/* 1014: maximal SIM file sweep via working provisioning session 0 */
++		{ 0x0021, 6, 0, 0x6F40, 4, {0x00, 0x3F, 0x10, 0x7F}, 2, 0, "TEL-MSISDN-r2" },
++		{ 0x0021, 6, 0, 0x6F42, 4, {0x00, 0x3F, 0x10, 0x7F}, 2, 0, "TEL-SMSP-r2" },
++		{ 0x0021, 6, 0, 0x6F3A, 4, {0x00, 0x3F, 0x10, 0x7F}, 2, 0, "TEL-ADN-r2" },
++		{ 0x0021, 6, 0, 0x6F3A, 4, {0x00, 0x3F, 0x10, 0x7F}, 3, 0, "TEL-ADN-r3" },
++		{ 0x0021, 6, 0, 0x6F3A, 4, {0x00, 0x3F, 0x10, 0x7F}, 4, 0, "TEL-ADN-r4" },
++		{ 0x0021, 6, 0, 0x6F3A, 4, {0x00, 0x3F, 0x10, 0x7F}, 5, 0, "TEL-ADN-r5" },
++		{ 0x0021, 6, 0, 0x6F3B, 4, {0x00, 0x3F, 0x10, 0x7F}, 2, 0, "TEL-FDN-r2" },
++		{ 0x0021, 6, 0, 0x6F3B, 4, {0x00, 0x3F, 0x10, 0x7F}, 3, 0, "TEL-FDN-r3" },
++		{ 0x0021, 6, 0, 0x6F44, 4, {0x00, 0x3F, 0x10, 0x7F}, 2, 0, "TEL-LND-r2" },
++		{ 0x0021, 6, 0, 0x6F44, 4, {0x00, 0x3F, 0x10, 0x7F}, 3, 0, "TEL-LND-r3" },
++		{ 0x0024, 6, 0, 0x6F3C, 4, {0x00, 0x3F, 0x10, 0x7F}, 0, 0, "TEL-SMS-attr" },
++		{ 0x0021, 6, 0, 0x6F3C, 4, {0x00, 0x3F, 0x10, 0x7F}, 1, 0, "TEL-SMS-r1" },
++		{ 0x0024, 6, 0, 0x6F4A, 4, {0x00, 0x3F, 0x10, 0x7F}, 0, 0, "TEL-EXT1-attr" },
++		{ 0x0021, 6, 0, 0x6F4A, 4, {0x00, 0x3F, 0x10, 0x7F}, 1, 0, "TEL-EXT1-r1" },
++		{ 0x0024, 6, 0, 0x6F4B, 4, {0x00, 0x3F, 0x10, 0x7F}, 0, 0, "TEL-EXT2-attr" },
++		{ 0x0021, 6, 0, 0x6F4B, 4, {0x00, 0x3F, 0x10, 0x7F}, 1, 0, "TEL-EXT2-r1" },
++		{ 0x0024, 6, 0, 0x6F32, 4, {0x00, 0x3F, 0x20, 0x7F}, 0, 0, "GSM-CNL-attr" },
++		{ 0x0021, 6, 0, 0x6F32, 4, {0x00, 0x3F, 0x20, 0x7F}, 1, 0, "GSM-CNL-r1" },
++		{ 0x0024, 6, 0, 0x6F06, 4, {0x00, 0x3F, 0x20, 0x7F}, 0, 0, "GSM-ARR-attr" },
++		{ 0x0020, 6, 0, 0x6F06, 4, {0x00, 0x3F, 0x20, 0x7F}, 0, 0, "GSM-ARR" },
++		{ 0x0038, 0, 1, 0x0000, 0, {}, 1, 1, "ACT-PROV-USIM" },
++		{ 0x0020, 0, 1, 0x6F05, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-LI" },
++		{ 0x0020, 0, 1, 0x6F06, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-ARR" },
++		{ 0x0020, 0, 1, 0x6F07, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-IMSI" },
++		{ 0x0020, 0, 1, 0x6F38, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-UST" },
++		{ 0x0020, 0, 1, 0x6F46, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-SPN" },
++		{ 0x0020, 0, 1, 0x6F60, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PLMNwAcT" },
++		{ 0x0020, 0, 1, 0x6F61, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-OPLMNwAcT" },
++		{ 0x0020, 0, 1, 0x6F62, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-HPLMNwAcT" },
++		{ 0x0020, 0, 1, 0x6F73, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PSLOCI" },
++		{ 0x0020, 0, 1, 0x6F7E, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-LOCI" },
++		{ 0x0020, 0, 1, 0x6FAD, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-AD" },
++		{ 0x0020, 0, 1, 0x6FE3, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-EPSLOCI" },
++		{ 0x0024, 0, 1, 0x6FB7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-ECC-attr" },
++		{ 0x0021, 0, 1, 0x6FB7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 1, 0, "USIM-ECC-r1" },
++		{ 0x0021, 0, 1, 0x6FB7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 2, 0, "USIM-ECC-r2" },
++		{ 0x0021, 0, 1, 0x6FB7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 3, 0, "USIM-ECC-r3" },
++		{ 0x0021, 0, 1, 0x6FB7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 4, 0, "USIM-ECC-r4" },
++		{ 0x0024, 0, 1, 0x6F32, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-CNL-attr" },
++		{ 0x0021, 0, 1, 0x6F32, 4, {0x00, 0x3F, 0xFF, 0x7F}, 1, 0, "USIM-CNL-r1" },
++		{ 0x0024, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF-attr" },
++		{ 0x0020, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF" },
++		{ 0x0038, 0, 2, 0x0000, 0, {}, 1, 1, "ACT-PROV-ISIM" },
++		{ 0x0024, 0, 2, 0x6F02, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "ISIM-IMPI-attr" },
++		{ 0x0020, 0, 2, 0x6F02, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "ISIM-IMPI" },
++		{ 0x0024, 0, 2, 0x6F03, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "ISIM-DOMAIN-attr" },
++		{ 0x0020, 0, 2, 0x6F03, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "ISIM-DOMAIN" },
++		{ 0x0020, 0, 2, 0x6F07, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "ISIM-IST" },
++		{ 0x0024, 0, 2, 0x6F04, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "ISIM-IMPU-attr" },
++		{ 0x0021, 0, 2, 0x6F04, 4, {0x00, 0x3F, 0xFF, 0x7F}, 1, 0, "ISIM-IMPU-r1" },
+ 	};
+ 
+ 

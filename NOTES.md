@@ -2805,3 +2805,32 @@ Built verified temp image `shim/out/ginkgo-v0gz-modem4-audio40.img` sha256
 `270754839fe1bf340b6e9edec5cecc232b7c56a82298166d3c7d00ecf407beff`
 with `tmp/build_1013audio.py`. Next: ask confirmation for temporary boot
 with SIM, pull `logarea50`, decode with `tmp/decode_sim_files.py`.
+
+
+**1013 boot (2026-12-27): ADF USIM unlocked! 45/68 OK, 68/68 responses.**
+User confirmed boot; phone was in fastboot, `audio40` OKAY 0.363 s. User
+returned to OrangeFox; `tmp/logarea50.bin` -> `tmp/uim13-log.txt` (flush #15,
+297002 bytes). Key finding: `0x0038` with **slot=1** (not 0), sess 0,
+activate 1, 16-byte USIM AID and the corrected `2 + aid_len` TLV succeeded
+(txn 31 OK); slot=0 gave `QMI_ERR_INVALID_ARG` (48). Once session 0 is bound
+to USIM, reading with sess 0 + AID + path 3F00/7FFF works:
+- USIM-LI `65737074656e` ("espten"), USIM-IMSI `730090078461470`,
+  USIM-UST `1fca147ca3f6010000021000`,
+  USIM-OPLMNwAcT 395 B (27 PLMNs, starting 730/03, 730/02, 722/340),
+  USIM-HPLMNwAcT `37f0904000 37f0908000` (730/09 ACT 4000/8000),
+  USIM-PSLOCI PTMSI `f6be3ff8`, RAI 730/09 LAC 7679 RAC 11,
+  USIM-LOCI TMSI `441be345` LAI 730/09 LAC 0020, USIM-AD `00ffff02`,
+  USIM-EPSLOCI GUTI `0bf6ffffffffffffffffffff`, TAI 730/09 TAC fffe,
+  USIM-ECC FCI 60 B desc 4221, r1 `31f3...` = 133 "Policia".
+- ISIM activation with slot=0 failed (48), so 6F02/6F03/6F04 returned
+  `SW=6a82` (SIM_FILE_NOT_FOUND, QMI 80) on the still-USIM-bound session;
+  `0x0042 OPEN-LC-USIM-s1` (slot 1) succeeded, raw APDUs failed.
+QMI errors decoded from `tmp/QMIEnum.h`: 1 MALFORMED_MSG, 3 INTERNAL,
+16 NOT_PROVISIONED, 48 INVALID_ARG, 80 SIM_FILE_NOT_FOUND, 82 ACCESS_DENIED.
+Fixed `plmn()` MNC digit order in `tmp/decode_sim_files.py` plus PSLOCI/EPSLOCI/
+ECC/UST decoding. Added `xnu/patches/1014-ginkgo-sim-maximal-sweep.patch`
+(commit `34e1dd4`, verified on `tmp/verify1014/xnu`): drops failing probes,
+adds DF TELECOM (MSISDN/SMSP r2, ADN r2..5, FDN/LND r2..3, SMS, EXT1/2),
+DF GSM (CNL, ARR), full ADF USIM (12 transparent + ECC r1..4 + CNL + PCSCF)
+and ADF ISIM (IMPI, DOMAIN, IST, IMPU) with slot=1 provisioning. CI watcher
+`tmp/retry_ci_1014.sh` (`tmp/ci1014-retry.log`) running.
