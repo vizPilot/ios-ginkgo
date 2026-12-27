@@ -2834,3 +2834,10 @@ adds DF TELECOM (MSISDN/SMSP r2, ADN r2..5, FDN/LND r2..3, SMS, EXT1/2),
 DF GSM (CNL, ARR), full ADF USIM (12 transparent + ECC r1..4 + CNL + PCSCF)
 and ADF ISIM (IMPI, DOMAIN, IST, IMPU) with slot=1 provisioning. CI watcher
 `tmp/retry_ci_1014.sh` (`tmp/ci1014-retry.log`) running.
+1014 CI success on attempt 3: run `52125134070` (head `0ac2b04`),
+kernel `xnu/out-1014/kernel.development.sweet` sha256
+`aa78983660d6222a9cdeb33798a762d87d8575398866c6375f02a618af4e0158`.
+Built verified temp image `shim/out/ginkgo-v0gz-modem4-audio41.img` sha256
+`786ce28e47d21f36599e4853b5aa5435600fcc4795905d86fc38b96ab4c65156`
+with `tmp/build_1014audio.py`. Next: ask confirmation for temporary boot
+with SIM, pull `logarea51`, decode with `tmp/decode_sim_files.py`.
