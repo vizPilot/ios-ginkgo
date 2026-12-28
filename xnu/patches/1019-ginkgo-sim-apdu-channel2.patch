@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Mon, 28 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1019: ginkgo SIM - use logical channel 2 for ISIM Send APDU
+
+1016 opened ISIM logical channel 2 (0x0042 response: TLV 0x10 = 02, SW
+9000) but all 15 Send APDU (0x003B) calls returned QMI_ERR_INVALID_ARG (48):
+the builder sent p->path_len as the Channel ID TLV 0x10 (0 for SELECT
+steps, 1 for the {2} steps) instead of path[0] == 2. Take the channel id
+from path[0], log the actual channel, and send SELECT EF / READ BINARY /
+READ RECORD on channel 2 for ISIM 6F02/6F03/6F04/6F07/6F06. Also try four
+SELECT EF framing variants on 6F02 (ch=2, ch=2 + procedure bytes TLV 0x11,
+no Channel ID TLV, ch=1) to pin down any remaining 0x003B requirement.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5991,19 +5991,25 @@
+ 		{ 0x0024, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF-attr" },
+ 		{ 0x0020, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF" },
+ 		{ 0x0042, 1, 2, 0x0000, 0, {}, 0, 0, "OPEN-LC-ISIM" },
+-		{ 0x003B, 1, 4, 0x6F02, 0, {}, 0, 0, "ISIM-SEL-IMPI" },
++		/* 1019: SELECT EF framing variants on IMPI to locate INVALID_ARG(48) */
++		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL2-IMPI" },
++		{ 0x003B, 1, 7, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL2-PROC-IMPI" },
++		{ 0x003B, 1, 8, 0x6F02, 0, {}, 0, 0, "ISIM-SEL-NOCH-IMPI" },
++		{ 0x003B, 1, 4, 0x6F02, 1, {0x01}, 0, 0, "ISIM-SEL1-IMPI" },
++		/* Full ISIM sequence on logical channel 2 */
++		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL-IMPI" },
+ 		{ 0x003B, 1, 5, 0x6F02, 1, {0x02}, 0, 200, "ISIM-RD-IMPI" },
+ 		{ 0x003B, 1, 6, 0x6F02, 1, {0x02}, 1, 100, "ISIM-RREC-IMPI" },
+-		{ 0x003B, 1, 4, 0x6F03, 0, {}, 0, 0, "ISIM-SEL-DOMAIN" },
++		{ 0x003B, 1, 4, 0x6F03, 1, {0x02}, 0, 0, "ISIM-SEL-DOMAIN" },
+ 		{ 0x003B, 1, 5, 0x6F03, 1, {0x02}, 0, 200, "ISIM-RD-DOMAIN" },
+ 		{ 0x003B, 1, 6, 0x6F03, 1, {0x02}, 1, 100, "ISIM-RREC-DOMAIN" },
+-		{ 0x003B, 1, 4, 0x6F04, 0, {}, 0, 0, "ISIM-SEL-IMPU" },
++		{ 0x003B, 1, 4, 0x6F04, 1, {0x02}, 0, 0, "ISIM-SEL-IMPU" },
+ 		{ 0x003B, 1, 5, 0x6F04, 1, {0x02}, 0, 200, "ISIM-RD-IMPU" },
+ 		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 1, 100, "ISIM-RREC-IMPU" },
+-		{ 0x003B, 1, 4, 0x6F07, 0, {}, 0, 0, "ISIM-SEL-IST" },
++		{ 0x003B, 1, 4, 0x6F07, 1, {0x02}, 0, 0, "ISIM-SEL-IST" },
+ 		{ 0x003B, 1, 5, 0x6F07, 1, {0x02}, 0, 200, "ISIM-RD-IST" },
+ 		{ 0x003B, 1, 6, 0x6F07, 1, {0x02}, 1, 100, "ISIM-RREC-IST" },
+-		{ 0x003B, 1, 4, 0x6F06, 0, {}, 0, 0, "ISIM-SEL-ARR" },
++		{ 0x003B, 1, 4, 0x6F06, 1, {0x02}, 0, 0, "ISIM-SEL-ARR" },
+ 		{ 0x003B, 1, 5, 0x6F06, 1, {0x02}, 0, 200, "ISIM-RD-ARR" },
+ 		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 1, 100, "ISIM-RREC-ARR" },
+ 	};
+@@ -6079,7 +6085,7 @@
+ 			/* Open Logical Channel (0x0042): slot, AID (u8 len), FCI.
+ 			 * Send APDU (0x003B): slot, APDU (u16 len), channel id.
+ 			 * p->sess = slot, p->aid = AID/APDU selector,
+-			 * p->path_len = channel id (for 0x003B), p->rd_len = FCI / read length. */
++			 * p->path[0] = channel id (for 0x003B), p->rd_len = FCI / read length. */
+ 			if (p->mid == 0x0042) {
+ 				uint16_t al = (uint16_t)(1 + aid_len);
+ 				pkt[n] = 0x01; pkt[n + 1] = 1;
+@@ -6124,13 +6130,21 @@
+ 				memcpy(pkt + n + 3, &al, 2);
+ 				memcpy(pkt + n + 5, apdu, al);
+ 				n += 5 + al;
+-				pkt[n] = 0x10; memcpy(pkt + n + 1, &one, 2);
+-				pkt[n + 3] = p->path_len; n += 4;
++				if (p->aid != 8) {              /* aid 8: omit Channel ID TLV (basic channel) */
++					pkt[n] = 0x10; memcpy(pkt + n + 1, &one, 2);
++					pkt[n + 3] = p->path_len ? p->path[0] : 0;
++					n += 4;
++				}
++				if (p->aid == 7) {              /* aid 7: procedure bytes TLV 0x11 = 0 */
++					pkt[n] = 0x11; memcpy(pkt + n + 1, &one, 2);
++					pkt[n + 3] = 0; n += 4;
++				}
+ 			}
+ 			uint16_t l = (uint16_t)(n - 7);
+ 			memcpy(pkt + 5, &l, 2);
+ 			LOG("t=%u ms: uim: request txn %u msg %04x %s slot %u aid %u ch %u file %04x (%u B)",
+-			    g_ms, t, p->mid, p->name, p->sess, aid_len, p->path_len, p->file, n);
++			    g_ms, t, p->mid, p->name, p->sess, aid_len,
++			    p->path_len ? p->path[0] : 0, p->file, n);
+ 			qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
+ 			uim_last_txn = t;
+ 			uim_waiting = true;
