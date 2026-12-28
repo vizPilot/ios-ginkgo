@@ -2921,3 +2921,17 @@ shell `sh_2bdc1f9f3001VLa7Wz8ZOyU8Fx`), attempt 1 = run `52350731268`
 OrangeFox recovery. Next: wait for a green xnu run, then `gh run download
 <id> --repo vizPilot/ios-ginkgo -n xnu-kernel -D xnu/out-1016` and
 `python3 tmp/build_1016audio.py` to produce `audio43`.
+
+**1016+1017+1018 xnu CI green (2026-12-28).** After 2 more runner-capacity
+failures (`52350731268`, `52353370652`), attempt 3 **run `52356125623`
+succeeded** on head `303aa8a` (1016 SIM APDU + 1017 GPU SMC + 1018 exec
+diagnostics). `xnu-kernel` artifact downloaded to `xnu/out-1016/`:
+`kernel.development.sweet` sha256
+`7f958db871e8bc5abd63d4c055e04b4f5de876972d5edb5d9ec3483bd7178116`
+(verified strings: `ISIM-RD-IMPI`, `OPEN-LC-ISIM`, `scm probe`,
+`topaz: inject parse`). `python3 tmp/build_1016audio.py` produced
+`shim/out/ginkgo-v0gz-modem4-audio43.img` (6553600 B, sha256
+`09c8b762372ba070c3b5a7b60d27c182defa582aac520c3633c1cae42d498a8f`,
+VERIFY_OK, same cmdline as audio42). Awaiting user confirmation before
+temporary `fastboot boot`; device still in OrangeFox, permanent boot
+untouched (`audio27`).
