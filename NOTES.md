@@ -3160,3 +3160,5 @@ then `0x0024`/`0x0020`/`0x0021` with `aid=2` (ISIM AID in Session TLV) across
 with sess 0, 6, 8 and `aid=9` `{8,1,2}`). Decoder updated for `61xx` OK, FCP
 summary, BER-TLV summaries, ARR/IST/TLV80 parsing (regression-tested on
 `uim19-log.txt`: same 100 OK / 51 errors).
+
+1022 status: pushed in commit 31c1af8 (local compile 0/1 failed). CI watcher running via retry_ci_1022.sh 12 (log tmp/ci1022-retry.log). Next when green: gh run download <run> --repo vizPilot/ios-ginkgo -n xnu-kernel -D xnu/out-1022, python3 tmp/build_1022audio.py (TAG modem4-audio47), ask user confirmation for temporary fastboot boot, remind 1-3 min then OrangeFox, pull tmp/logarea57.bin -> tmp/uim20-log.txt / tmp/uim20-decoded.txt.
