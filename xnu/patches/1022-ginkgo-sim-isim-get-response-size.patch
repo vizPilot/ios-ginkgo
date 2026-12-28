@@ -1,0 +1,368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Tue, 29 Dec 2026 02:00:00 -0300
+Subject: [PATCH] 1022: ginkgo SIM - ISIM GET RESPONSE FCP and sized READ BINARY
+
+1021 boot (audio46) proved ETSI TS 102 221 SELECT on logical channel 2
+succeeds for all ADF ISIM files: every SELECT by FID (P1=00, P2=04) returned
+SW=61xx (command OK, FCP pending: 612b for ADF ISIM, 6119 for IMPI/DOMAIN/
+IST/AD, 611c for IMPU/ARR, 611b for P-CSCF) and READ RECORD (02 B2 <r> 04 FF)
+returned SW=9000 with full records. READ BINARY with Le=0xFF returned 6700
+(wrong length) because Le exceeded transparent file size while FCP stayed
+unread (61xx pending). IMPU (rec_size 60) and P-CSCF (rec_size 200) records
+1..4 / 1..2 contain only empty TLV 80 00 padded with 0xFF (unprovisioned on
+this WOM SIM), while ARR 6F06 record 1 has real access rule data.
+
+Also Session Type 8 (LCS1) QMI reads failed with INVALID_ARG(48) because
+we passed path_len=0 (empty File Path TLV).
+
+Changes:
+1. uim_rx parses TLV 0x10 (0x003B u16-length APDU response) to track SW1/SW2
+   and parse FCP templates (0x62): File Size (0x80, u16 BE), File Descriptor
+   (0x82: byte0 fd0, record_len u16 BE at v[2..3], num_of_rec at v[4]) and FID
+   (0x83); also 0x0042 Select Response TLV 0x12 (u8 length) and SW TLV 0x11.
+   Logs a summary line `uim: FCP fid=... size=... reclen=... numrec=...`.
+2. 0x003B builder: aid==10 emits GET RESPONSE `02 C0 00 00 <sw2>` (Le = SW2
+   of preceding 61xx) to fetch FCP and clear pending status; aid==5 READ
+   BINARY clamps Le to the cached FCP file size and supports offset=rec_no
+   with automatic skip of chunk-2 reads past EOF.
+3. Channel 2 sweep: OPEN-LC-ISIM-FCI, SELECT ADF by AID16 + GET RESPONSE,
+   then SELECT -> GET RESPONSE -> READ for IMPI 6F02, DOMAIN 6F03, IST 6F07,
+   AD 6FAD, IMSDCI 6F0B, FromPreferred 6FF7, IMSConfigData 6FF8, XCAPConfigData
+   6FFC, MuDMiD 6FFE (transparent, plus offset-255 chunk if size > 255), and
+   linear-fixed IMPU 6F04 (r1..6), P-CSCF 6F09 (r1..4), ARR 6F06 (r1..3),
+   NAFKCA 6FDD (r1..2), UICCIARI 6FE7 (r1..3), WebRTC 6FFA (r1..2), GBANL 6FD7
+   (r1..2).
+4. Native QMI prong after channel 2 finishes: activate ISIM AID via Change
+   Provisioning Session 0x0038 (600 ms settle) then Read Transparent (0x0020),
+   Read Record (0x0021), Get File Attributes (0x0024) with Session TLV ISIM
+   AID (aid==2) and non-empty File Path across sess=0, sess=6 (CARD_SLOT_1)
+   and sess=8 (LOGICAL_CHANNEL_SLOT_1, including {8,1,<ch=2>}).
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -736,6 +736,9 @@
+ static bool uim_waiting;
+ static unsigned uim_idx, uim_next_ms;
+ static uint16_t uim_txn = 1, uim_last_txn;
++static uint8_t uim_last_sw1, uim_last_sw2;
++static uint16_t uim_fcp_size, uim_fcp_reclen, uim_fcp_fid;
++static uint8_t uim_fcp_numrec, uim_fcp_fd0;
+ 
+ static void
+ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -5825,6 +5828,45 @@
+ /* ------------------------------------------------ UIM (SIM) probe */
+ 
+ static void
++uim_note_fcp(const uint8_t *b, uint32_t n)
++{
++	uint32_t o = 0;
++	uint16_t size = 0, reclen = 0, fid = 0;
++	uint8_t numrec = 0, fd0 = 0;
++
++	if (n >= 2 && b[0] == 0x62) {
++		o = 2;
++		if (b[1] == 0x81 && n >= 4)
++			o = 4;
++	}
++	while (o + 2 <= n) {
++		uint8_t t = b[o], l = b[o + 1];
++		const uint8_t *v = b + o + 2;
++		if (l == 0xFF || o + 2u + l > n)
++			break;
++		if (t == 0x80 && l >= 2)
++			size = (uint16_t)((v[0] << 8) | v[1]); /* File Size */
++		else if (t == 0x82 && l >= 2) { /* File Descriptor */
++			fd0 = v[0];
++			if (l >= 4)
++				reclen = (uint16_t)((v[2] << 8) | v[3]);
++			if (l >= 5)
++				numrec = v[4];
++		} else if (t == 0x83 && l >= 2) { /* File Identifier */
++			fid = (uint16_t)((v[0] << 8) | v[1]);
++		}
++		o += 2u + l;
++	}
++	uim_fcp_size = size;
++	uim_fcp_reclen = reclen;
++	uim_fcp_fid = fid;
++	uim_fcp_numrec = numrec;
++	uim_fcp_fd0 = fd0;
++	LOG("t=%u ms: uim: FCP fid=%04x size=%u reclen=%u numrec=%u fd0=%02x",
++	    g_ms, fid, size, reclen, numrec, fd0);
++}
++
++static void
+ uim_rx(const uint8_t *d, uint32_t len)
+ {
+ 	uint16_t msg = 0, l = 0;
+@@ -5850,6 +5892,40 @@
+ 		}
+ 		LOG("t=%u ms: uim: %03x: %s", g_ms, i, line);
+ 	}
++
++	/* Track card SW and FCP from 0x003B / 0x0042 responses for 1022. */
++	{
++		uint32_t off = 7, end = 7 + (uint32_t)l;
++		if (end > len)
++			end = len;
++		while (off + 3 <= end) {
++			uint8_t tag = d[off];
++			uint16_t tl = 0;
++			memcpy(&tl, d + off + 1, 2);
++			const uint8_t *v = d + off + 3;
++			if (off + 3u + tl > end)
++				break;
++			if (msg == 0x003B && tag == 0x10 && tl >= 4) {
++				uint16_t vl = 0;
++				memcpy(&vl, v, 2);
++				if (vl >= 2 && vl <= tl - 2) {
++					const uint8_t *r = v + 2;
++					uim_last_sw1 = r[vl - 2];
++					uim_last_sw2 = r[vl - 1];
++					if (vl > 4 && r[0] == 0x62)
++						uim_note_fcp(r, vl - 2);
++				}
++			} else if (msg == 0x0042 && tag == 0x11 && tl >= 2) {
++				uim_last_sw1 = v[0];
++				uim_last_sw2 = v[1];
++			} else if (msg == 0x0042 && tag == 0x12 && tl >= 2 && v[0] >= 4) {
++				uint32_t fl = v[0];
++				if (fl <= (uint32_t)tl - 1 && v[1] == 0x62)
++					uim_note_fcp(v + 1, fl);
++			}
++			off += 3u + tl;
++		}
++	}
+ }
+ 
+ /* One UIM Get Card Status (0x002f, no input TLVs) with a locally chosen client id
+@@ -5991,51 +6067,140 @@
+ 		{ 0x0020, 0, 1, 0x6F60, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PLMNwAcT" },
+ 		{ 0x0024, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF-attr" },
+ 		{ 0x0020, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF" },
+-		/* 1021: Open ADF ISIM logical channel with FCI requested (TLV 0x11=2 -> Select Response TLV 0x12) */
++		/* 1022 Prong B: channel-2 APDUs with GET RESPONSE after SELECT and exact FCP-sized READ BINARY */
+ 		{ 0x0042, 1, 2, 0x0000, 0, {}, 0, 2, "OPEN-LC-ISIM-FCI" },
+-		/* Ensure ADF ISIM is current DF on channel 2 (P1=04 by AID, P2=04 FCP + Le=00) */
+ 		{ 0x003B, 1, 3, 0x0000, 1, {0x02}, 4, 0, "ISIM-SEL-ADF-AID16" },
+-		{ 0x003B, 1, 3, 0x0007, 1, {0x02}, 4, 0, "ISIM-SEL-ADF-AID7" },
+-		/* TS 31.103 ADF ISIM files: SELECT by FID (P1=00, P2=04 FCP) then READ in same channel 2 */
++		{ 0x003B, 1, 10, 0x0000, 1, {0x02}, 0, 0, "ISIM-GR-ADF" },
+ 		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 4, 0, "ISIM-SEL-IMPI" },
++		{ 0x003B, 1, 10, 0x6F02, 1, {0x02}, 0, 0, "ISIM-GR-IMPI" },
+ 		{ 0x003B, 1, 5, 0x6F02, 1, {0x02}, 0, 255, "ISIM-RD-IMPI" },
++		{ 0x003B, 1, 5, 0x6F02, 1, {0x02}, 255, 255, "ISIM-RD255-IMPI" },
+ 		{ 0x003B, 1, 4, 0x6F03, 1, {0x02}, 4, 0, "ISIM-SEL-DOMAIN" },
++		{ 0x003B, 1, 10, 0x6F03, 1, {0x02}, 0, 0, "ISIM-GR-DOMAIN" },
+ 		{ 0x003B, 1, 5, 0x6F03, 1, {0x02}, 0, 255, "ISIM-RD-DOMAIN" },
++		{ 0x003B, 1, 5, 0x6F03, 1, {0x02}, 255, 255, "ISIM-RD255-DOMAIN" },
+ 		{ 0x003B, 1, 4, 0x6F07, 1, {0x02}, 4, 0, "ISIM-SEL-IST" },
++		{ 0x003B, 1, 10, 0x6F07, 1, {0x02}, 0, 0, "ISIM-GR-IST" },
+ 		{ 0x003B, 1, 5, 0x6F07, 1, {0x02}, 0, 255, "ISIM-RD-IST" },
++		{ 0x003B, 1, 5, 0x6F07, 1, {0x02}, 255, 255, "ISIM-RD255-IST" },
+ 		{ 0x003B, 1, 4, 0x6FAD, 1, {0x02}, 4, 0, "ISIM-SEL-AD" },
++		{ 0x003B, 1, 10, 0x6FAD, 1, {0x02}, 0, 0, "ISIM-GR-AD" },
+ 		{ 0x003B, 1, 5, 0x6FAD, 1, {0x02}, 0, 255, "ISIM-RD-AD" },
++		{ 0x003B, 1, 5, 0x6FAD, 1, {0x02}, 255, 255, "ISIM-RD255-AD" },
++		{ 0x003B, 1, 4, 0x6F0B, 1, {0x02}, 4, 0, "ISIM-SEL-IMSDCI" },
++		{ 0x003B, 1, 10, 0x6F0B, 1, {0x02}, 0, 0, "ISIM-GR-IMSDCI" },
++		{ 0x003B, 1, 5, 0x6F0B, 1, {0x02}, 0, 255, "ISIM-RD-IMSDCI" },
++		{ 0x003B, 1, 5, 0x6F0B, 1, {0x02}, 255, 255, "ISIM-RD255-IMSDCI" },
++		{ 0x003B, 1, 4, 0x6FF7, 1, {0x02}, 4, 0, "ISIM-SEL-FROMPREF" },
++		{ 0x003B, 1, 10, 0x6FF7, 1, {0x02}, 0, 0, "ISIM-GR-FROMPREF" },
++		{ 0x003B, 1, 5, 0x6FF7, 1, {0x02}, 0, 255, "ISIM-RD-FROMPREF" },
++		{ 0x003B, 1, 5, 0x6FF7, 1, {0x02}, 255, 255, "ISIM-RD255-FROMPREF" },
++		{ 0x003B, 1, 4, 0x6FF8, 1, {0x02}, 4, 0, "ISIM-SEL-IMSCFG" },
++		{ 0x003B, 1, 10, 0x6FF8, 1, {0x02}, 0, 0, "ISIM-GR-IMSCFG" },
++		{ 0x003B, 1, 5, 0x6FF8, 1, {0x02}, 0, 255, "ISIM-RD-IMSCFG" },
++		{ 0x003B, 1, 5, 0x6FF8, 1, {0x02}, 255, 255, "ISIM-RD255-IMSCFG" },
++		{ 0x003B, 1, 4, 0x6FFC, 1, {0x02}, 4, 0, "ISIM-SEL-XCAPCFG" },
++		{ 0x003B, 1, 10, 0x6FFC, 1, {0x02}, 0, 0, "ISIM-GR-XCAPCFG" },
++		{ 0x003B, 1, 5, 0x6FFC, 1, {0x02}, 0, 255, "ISIM-RD-XCAPCFG" },
++		{ 0x003B, 1, 5, 0x6FFC, 1, {0x02}, 255, 255, "ISIM-RD255-XCAPCFG" },
++		{ 0x003B, 1, 4, 0x6FFE, 1, {0x02}, 4, 0, "ISIM-SEL-MUDMID" },
++		{ 0x003B, 1, 10, 0x6FFE, 1, {0x02}, 0, 0, "ISIM-GR-MUDMID" },
++		{ 0x003B, 1, 5, 0x6FFE, 1, {0x02}, 0, 255, "ISIM-RD-MUDMID" },
++		{ 0x003B, 1, 5, 0x6FFE, 1, {0x02}, 255, 255, "ISIM-RD255-MUDMID" },
+ 		{ 0x003B, 1, 4, 0x6F04, 1, {0x02}, 4, 0, "ISIM-SEL-IMPU" },
++		{ 0x003B, 1, 10, 0x6F04, 1, {0x02}, 0, 0, "ISIM-GR-IMPU" },
+ 		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 1, 255, "ISIM-RREC-IMPU-r1" },
+ 		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 2, 255, "ISIM-RREC-IMPU-r2" },
+ 		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 3, 255, "ISIM-RREC-IMPU-r3" },
+ 		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 4, 255, "ISIM-RREC-IMPU-r4" },
++		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 5, 255, "ISIM-RREC-IMPU-r5" },
++		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 6, 255, "ISIM-RREC-IMPU-r6" },
+ 		{ 0x003B, 1, 4, 0x6F09, 1, {0x02}, 4, 0, "ISIM-SEL-PCSCF" },
++		{ 0x003B, 1, 10, 0x6F09, 1, {0x02}, 0, 0, "ISIM-GR-PCSCF" },
+ 		{ 0x003B, 1, 6, 0x6F09, 1, {0x02}, 1, 255, "ISIM-RREC-PCSCF-r1" },
+ 		{ 0x003B, 1, 6, 0x6F09, 1, {0x02}, 2, 255, "ISIM-RREC-PCSCF-r2" },
++		{ 0x003B, 1, 6, 0x6F09, 1, {0x02}, 3, 255, "ISIM-RREC-PCSCF-r3" },
++		{ 0x003B, 1, 6, 0x6F09, 1, {0x02}, 4, 255, "ISIM-RREC-PCSCF-r4" },
+ 		{ 0x003B, 1, 4, 0x6F06, 1, {0x02}, 4, 0, "ISIM-SEL-ARR" },
++		{ 0x003B, 1, 10, 0x6F06, 1, {0x02}, 0, 0, "ISIM-GR-ARR" },
+ 		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 1, 255, "ISIM-RREC-ARR-r1" },
+-		/* Fallback SELECT P2=00 (no FCP) for IMPI */
+-		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SELP0-IMPI" },
+-		{ 0x003B, 1, 5, 0x6F02, 1, {0x02}, 0, 255, "ISIM-RD-P0-IMPI" },
+-		/* Session Type 8 (LOGICAL_CHANNEL_SLOT_1): aid=9 -> {8,1,2}, aid=0 -> {8,0}, aid=2 -> {8,16,ISIM_AID} */
+-		{ 0x0024, 8, 9, 0x6F02, 0, {}, 0, 0, "ISIM8-ATTR-IMPI-AID8CH" },
+-		{ 0x0024, 8, 0, 0x6F02, 0, {}, 0, 0, "ISIM8-ATTR-IMPI-AID0" },
+-		{ 0x0024, 8, 2, 0x6F02, 0, {}, 0, 0, "ISIM8-ATTR-IMPI-ISIM" },
+-		{ 0x0020, 8, 9, 0x6F02, 0, {}, 0, 0, "ISIM8-CH2-RD-IMPI" },
+-		{ 0x0020, 8, 9, 0x6F03, 0, {}, 0, 0, "ISIM8-CH2-RD-DOMAIN" },
+-		{ 0x0021, 8, 9, 0x6F04, 0, {}, 1, 0, "ISIM8-CH2-RREC-IMPU-r1" },
+-		{ 0x0020, 8, 2, 0x6F02, 0, {}, 0, 0, "ISIM8-ISAID-RD-IMPI" },
+-		{ 0x0020, 8, 2, 0x6F03, 0, {}, 0, 0, "ISIM8-ISAID-RD-DOMAIN" },
+-		{ 0x0021, 8, 2, 0x6F04, 0, {}, 1, 0, "ISIM8-ISAID-RREC-IMPU-r1" },
+-		{ 0x0020, 8, 0, 0x6F02, 0, {}, 0, 0, "ISIM8-NOAID-RD-IMPI" },
+-		{ 0x0020, 8, 0, 0x6F03, 0, {}, 0, 0, "ISIM8-NOAID-RD-DOMAIN" },
+-		{ 0x0021, 8, 0, 0x6F04, 0, {}, 1, 0, "ISIM8-NOAID-RREC-IMPU-r1" },
+-		{ 0x0020, 8, 9, 0x6F07, 0, {}, 0, 0, "ISIM8-CH2-RD-IST" },
+-		{ 0x0020, 8, 9, 0x6FAD, 0, {}, 0, 0, "ISIM8-CH2-RD-AD" },
+-		{ 0x0021, 8, 9, 0x6F04, 0, {}, 2, 0, "ISIM8-CH2-RREC-IMPU-r2" },
+-		{ 0x0021, 8, 9, 0x6F09, 0, {}, 1, 0, "ISIM8-CH2-RREC-PCSCF-r1" },
+-		{ 0x0021, 8, 9, 0x6F06, 0, {}, 1, 0, "ISIM8-CH2-RREC-ARR-r1" },
++		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 2, 255, "ISIM-RREC-ARR-r2" },
++		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 3, 255, "ISIM-RREC-ARR-r3" },
++		{ 0x003B, 1, 4, 0x6FDD, 1, {0x02}, 4, 0, "ISIM-SEL-NAFKCA" },
++		{ 0x003B, 1, 10, 0x6FDD, 1, {0x02}, 0, 0, "ISIM-GR-NAFKCA" },
++		{ 0x003B, 1, 6, 0x6FDD, 1, {0x02}, 1, 255, "ISIM-RREC-NAFKCA-r1" },
++		{ 0x003B, 1, 6, 0x6FDD, 1, {0x02}, 2, 255, "ISIM-RREC-NAFKCA-r2" },
++		{ 0x003B, 1, 4, 0x6FE7, 1, {0x02}, 4, 0, "ISIM-SEL-UICCIARI" },
++		{ 0x003B, 1, 10, 0x6FE7, 1, {0x02}, 0, 0, "ISIM-GR-UICCIARI" },
++		{ 0x003B, 1, 6, 0x6FE7, 1, {0x02}, 1, 255, "ISIM-RREC-UICCIARI-r1" },
++		{ 0x003B, 1, 6, 0x6FE7, 1, {0x02}, 2, 255, "ISIM-RREC-UICCIARI-r2" },
++		{ 0x003B, 1, 6, 0x6FE7, 1, {0x02}, 3, 255, "ISIM-RREC-UICCIARI-r3" },
++		{ 0x003B, 1, 4, 0x6FFA, 1, {0x02}, 4, 0, "ISIM-SEL-WEBRTC" },
++		{ 0x003B, 1, 10, 0x6FFA, 1, {0x02}, 0, 0, "ISIM-GR-WEBRTC" },
++		{ 0x003B, 1, 6, 0x6FFA, 1, {0x02}, 1, 255, "ISIM-RREC-WEBRTC-r1" },
++		{ 0x003B, 1, 6, 0x6FFA, 1, {0x02}, 2, 255, "ISIM-RREC-WEBRTC-r2" },
++		{ 0x003B, 1, 4, 0x6FD7, 1, {0x02}, 4, 0, "ISIM-SEL-GBANL" },
++		{ 0x003B, 1, 10, 0x6FD7, 1, {0x02}, 0, 0, "ISIM-GR-GBANL" },
++		{ 0x003B, 1, 6, 0x6FD7, 1, {0x02}, 1, 255, "ISIM-RREC-GBANL-r1" },
++		{ 0x003B, 1, 6, 0x6FD7, 1, {0x02}, 2, 255, "ISIM-RREC-GBANL-r2" },
++		/* 1022 Prong A: native QMI 0x0020/0x0021/0x0024 using ISIM AID (after channel-2 APDUs are done) */
++		{ 0x0038, 0, 2, 0x0000, 0, {}, 1, 1, "ACT-PROV-ISIM" },
++		{ 0x0024, 0, 2, 0x6F02, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-ATTR-IMPI-P0-7FFE" },
++		{ 0x0020, 0, 2, 0x6F02, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-IMPI-P0-7FFE" },
++		{ 0x0020, 0, 2, 0x6F03, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-DOMAIN-P0-7FFE" },
++		{ 0x0020, 0, 2, 0x6F07, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-IST-P0-7FFE" },
++		{ 0x0020, 0, 2, 0x6FAD, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-AD-P0-7FFE" },
++		{ 0x0021, 0, 2, 0x6F04, 4, {0x00,0x3F,0xFE,0x7F}, 1, 0, "ISIMQ-RREC-IMPU1-P0-7FFE" },
++		{ 0x0021, 0, 2, 0x6F09, 4, {0x00,0x3F,0xFE,0x7F}, 1, 0, "ISIMQ-RREC-PCSCF1-P0-7FFE" },
++		{ 0x0024, 0, 2, 0x6F02, 2, {0x00,0x3F}, 0, 0, "ISIMQ-ATTR-IMPI-P0-3F00" },
++		{ 0x0020, 0, 2, 0x6F02, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-IMPI-P0-3F00" },
++		{ 0x0020, 0, 2, 0x6F03, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-DOMAIN-P0-3F00" },
++		{ 0x0020, 0, 2, 0x6F07, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-IST-P0-3F00" },
++		{ 0x0020, 0, 2, 0x6FAD, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-AD-P0-3F00" },
++		{ 0x0021, 0, 2, 0x6F04, 2, {0x00,0x3F}, 1, 0, "ISIMQ-RREC-IMPU1-P0-3F00" },
++		{ 0x0021, 0, 2, 0x6F09, 2, {0x00,0x3F}, 1, 0, "ISIMQ-RREC-PCSCF1-P0-3F00" },
++		{ 0x0024, 0, 2, 0x6F02, 4, {0x00,0x3F,0xFF,0x7F}, 0, 0, "ISIMQ-ATTR-IMPI-P0-7FFF" },
++		{ 0x0020, 0, 2, 0x6F02, 4, {0x00,0x3F,0xFF,0x7F}, 0, 0, "ISIMQ-RD-IMPI-P0-7FFF" },
++		{ 0x0020, 0, 2, 0x6F03, 4, {0x00,0x3F,0xFF,0x7F}, 0, 0, "ISIMQ-RD-DOMAIN-P0-7FFF" },
++		{ 0x0020, 0, 2, 0x6F07, 4, {0x00,0x3F,0xFF,0x7F}, 0, 0, "ISIMQ-RD-IST-P0-7FFF" },
++		{ 0x0020, 0, 2, 0x6FAD, 4, {0x00,0x3F,0xFF,0x7F}, 0, 0, "ISIMQ-RD-AD-P0-7FFF" },
++		{ 0x0021, 0, 2, 0x6F04, 4, {0x00,0x3F,0xFF,0x7F}, 1, 0, "ISIMQ-RREC-IMPU1-P0-7FFF" },
++		{ 0x0021, 0, 2, 0x6F09, 4, {0x00,0x3F,0xFF,0x7F}, 1, 0, "ISIMQ-RREC-PCSCF1-P0-7FFF" },
++		{ 0x0024, 6, 2, 0x6F02, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-ATTR-IMPI-P6-7FFE" },
++		{ 0x0020, 6, 2, 0x6F02, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-IMPI-P6-7FFE" },
++		{ 0x0020, 6, 2, 0x6F03, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-DOMAIN-P6-7FFE" },
++		{ 0x0020, 6, 2, 0x6F07, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-IST-P6-7FFE" },
++		{ 0x0020, 6, 2, 0x6FAD, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-AD-P6-7FFE" },
++		{ 0x0021, 6, 2, 0x6F04, 4, {0x00,0x3F,0xFE,0x7F}, 1, 0, "ISIMQ-RREC-IMPU1-P6-7FFE" },
++		{ 0x0021, 6, 2, 0x6F09, 4, {0x00,0x3F,0xFE,0x7F}, 1, 0, "ISIMQ-RREC-PCSCF1-P6-7FFE" },
++		{ 0x0024, 6, 2, 0x6F02, 2, {0x00,0x3F}, 0, 0, "ISIMQ-ATTR-IMPI-P6-3F00" },
++		{ 0x0020, 6, 2, 0x6F02, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-IMPI-P6-3F00" },
++		{ 0x0020, 6, 2, 0x6F03, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-DOMAIN-P6-3F00" },
++		{ 0x0020, 6, 2, 0x6F07, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-IST-P6-3F00" },
++		{ 0x0020, 6, 2, 0x6FAD, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-AD-P6-3F00" },
++		{ 0x0021, 6, 2, 0x6F04, 2, {0x00,0x3F}, 1, 0, "ISIMQ-RREC-IMPU1-P6-3F00" },
++		{ 0x0021, 6, 2, 0x6F09, 2, {0x00,0x3F}, 1, 0, "ISIMQ-RREC-PCSCF1-P6-3F00" },
++		{ 0x0024, 8, 0, 0x6F02, 2, {0x00,0x3F}, 0, 0, "ISIMQ-ATTR-IMPI-LC8-3F00" },
++		{ 0x0020, 8, 0, 0x6F02, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-IMPI-LC8-3F00" },
++		{ 0x0020, 8, 0, 0x6F03, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-DOMAIN-LC8-3F00" },
++		{ 0x0020, 8, 0, 0x6F07, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-IST-LC8-3F00" },
++		{ 0x0020, 8, 0, 0x6FAD, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-AD-LC8-3F00" },
++		{ 0x0021, 8, 0, 0x6F04, 2, {0x00,0x3F}, 1, 0, "ISIMQ-RREC-IMPU1-LC8-3F00" },
++		{ 0x0021, 8, 0, 0x6F09, 2, {0x00,0x3F}, 1, 0, "ISIMQ-RREC-PCSCF1-LC8-3F00" },
++		{ 0x0024, 8, 9, 0x6F02, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-ATTR-IMPI-LC8CH2-7FFE" },
++		{ 0x0020, 8, 9, 0x6F02, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-IMPI-LC8CH2-7FFE" },
++		{ 0x0020, 8, 9, 0x6F03, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-DOMAIN-LC8CH2-7FFE" },
++		{ 0x0020, 8, 9, 0x6F07, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-IST-LC8CH2-7FFE" },
++		{ 0x0020, 8, 9, 0x6FAD, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-RD-AD-LC8CH2-7FFE" },
++		{ 0x0021, 8, 9, 0x6F04, 4, {0x00,0x3F,0xFE,0x7F}, 1, 0, "ISIMQ-RREC-IMPU1-LC8CH2-7FFE" },
++		{ 0x0021, 8, 9, 0x6F09, 4, {0x00,0x3F,0xFE,0x7F}, 1, 0, "ISIMQ-RREC-PCSCF1-LC8CH2-7FFE" },
++		{ 0x0024, 8, 9, 0x6F02, 2, {0x00,0x3F}, 0, 0, "ISIMQ-ATTR-IMPI-LC8CH2-3F00" },
++		{ 0x0020, 8, 9, 0x6F02, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-IMPI-LC8CH2-3F00" },
++		{ 0x0020, 8, 9, 0x6F03, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-DOMAIN-LC8CH2-3F00" },
++		{ 0x0020, 8, 9, 0x6F07, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-IST-LC8CH2-3F00" },
++		{ 0x0020, 8, 9, 0x6FAD, 2, {0x00,0x3F}, 0, 0, "ISIMQ-RD-AD-LC8CH2-3F00" },
++		{ 0x0021, 8, 9, 0x6F04, 2, {0x00,0x3F}, 1, 0, "ISIMQ-RREC-IMPU1-LC8CH2-3F00" },
++		{ 0x0021, 8, 9, 0x6F09, 2, {0x00,0x3F}, 1, 0, "ISIMQ-RREC-PCSCF1-LC8CH2-3F00" },
+ 	};
+ 
+ 
+@@ -6058,6 +6223,13 @@
+ 	 * replies when a burst of requests arrives before we can recycle GLINK
+ 	 * RX intents with RX_DONE (1009 only got 19 of 55 responses). */
+ 	const struct uim_step *p = &steps[uim_idx];
++	if (p->mid == 0x003B && p->aid == 5 && p->rec_no > 0 &&
++	    uim_fcp_size && p->rec_no >= uim_fcp_size) {
++		LOG("t=%u ms: uim: skip %s (off %u >= FCP size %u)", g_ms, p->name, p->rec_no, uim_fcp_size);
++		uim_idx++;
++		uim_next_ms = g_ms + 2;
++		return;
++	}
+ 	uint8_t pkt[128];
+ 	uint32_t n = 7;
+ 	uint16_t t = uim_txn++;
+@@ -6104,7 +6276,7 @@
+ 			uim_last_txn = t;
+ 			uim_waiting = true;
+ 			uim_idx++;
+-			uim_next_ms = g_ms + 120;
++			uim_next_ms = g_ms + ((p->aid == 2) ? 600 : 120);
+ 			return;
+ 		}
+ 		if (p->mid == 0x0042 || p->mid == 0x003B) {
+@@ -6150,9 +6322,25 @@
+ 						al = 8;
+ 					}
+ 				} else if (p->aid == 5) {
++					uint32_t off = p->rec_no;
++					uint32_t le = p->rd_len ? p->rd_len : 255;
++					if (uim_fcp_size) {
++						if (off >= uim_fcp_size)
++							le = 1;
++						else if (off + le > uim_fcp_size)
++							le = uim_fcp_size - off;
++					}
++					if (le > 255)
++						le = 255;
+ 					apdu[0] = cla; apdu[1] = 0xB0;
+-					apdu[2] = (uint8_t)(p->rec_no >> 8); apdu[3] = (uint8_t)p->rec_no;
+-					apdu[4] = (uint8_t)p->rd_len;
++					apdu[2] = (uint8_t)(off >> 8); apdu[3] = (uint8_t)off;
++					apdu[4] = (uint8_t)le;
++					al = 5;
++				} else if (p->aid == 10) {
++					/* ETSI TS 102 221 GET RESPONSE: retrieve FCP pending after SELECT SW=61xx */
++					uint8_t gle = (uim_last_sw1 == 0x61 && uim_last_sw2) ? uim_last_sw2 : 0xFF;
++					apdu[0] = cla; apdu[1] = 0xC0; apdu[2] = 0x00;
++					apdu[3] = 0x00; apdu[4] = gle;
+ 					al = 5;
+ 				}
+ 				if (p->aid == 6) {
+@@ -6183,6 +6371,10 @@
+ 			LOG("t=%u ms: uim: request txn %u msg %04x %s slot %u aid %u ch %u file %04x (%u B)",
+ 			    g_ms, t, p->mid, p->name, p->sess, aid_len,
+ 			    p->path_len ? p->path[0] : 0, p->file, n);
++			if (p->mid == 0x0042 || p->aid == 3 || p->aid == 4) {
++				uim_fcp_size = 0;
++				uim_fcp_reclen = 0;
++			}
+ 			qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
+ 			uim_last_txn = t;
+ 			uim_waiting = true;

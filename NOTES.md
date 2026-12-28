@@ -3103,3 +3103,60 @@ temporary `fastboot boot` (remind 1-3 min then back to OrangeFox), pull
 **1021 CI green:** run `52406166575` (conclusion success). Kernel downloaded to `xnu/out-1021/` (`kernel.development.sweet` sha256 `8a43e60435361b52b6d4f0b543e77c4e84cce244bfb47b4d20f462d977721b41`); `tmp/build_1021audio.py` built `shim/out/ginkgo-v0gz-modem4-audio46.img` (sha256 `c8d148dd1631371f1983a043df3794a990c3cc6e707fd6449c98d6140cb32366`, VERIFY_OK). Device still in OrangeFox, permanent boot `audio27` untouched; awaiting user confirmation for temporary boot.
 
 **1021 audio46 temporary boot (2026-12-28).** User confirmed; fastboot boot ginkgo-v0gz-modem4-audio46.img -> OKAY 0.193 s (total 0.386 s). Reminded user 1-3 min then back to OrangeFox; next pull tmp/logarea56.bin (dd skip=52236993 count=8193) and decode -> tmp/uim19-log.txt / tmp/uim19-decoded.txt.
+
+
+**1021 boot decode (`audio46`, 2026-12-28): 100 OK, 51 errors, 151/151
+responses.** `tmp/logarea56.bin` (4194914 B) -> `tmp/uim19-log.txt` (flush
+#23, 367874 B) -> `tmp/uim19-decoded.txt` (re-decoded with updated decoder).
+Observations:
+- `OPEN-LC-ISIM-FCI` opened channel 2 (`ch=2`, SW=9000) and returned ADF ISIM
+  FCP in TLV `0x12` (u8 length prefix `0x2b`=43, then `62 29 82 02 78 21 84 10
+  <ISIM AID> 8a 01 05 8b ... c6 ...`, SW TLV `0x11`=9000, channel TLV `0x10`=2).
+- **TS 102 221 SELECT by FID (`P1=0x00`, `P2=0x04` FCP + Le=00) SUCCEEDED for
+  every file**: `SW=61xx` (command executed OK, FCP bytes pending):
+  `6119` (25 B FCP) for IMPI `6F02`, DOMAIN `6F03`, IST `6F07`, AD `6FAD`
+  (also `SELP0` with P2=00 gave `6119`); `611c` (28 B) for IMPU `6F04` and
+  ARR `6F06`; `611b` (27 B) for P-CSCF `6F09`; `612b` (43 B) for SELECT ADF by
+  AID (both 16 B and 7 B AID gave `612b`).
+- READ RECORD (`02 B2 <rec> 04 FF`) on channel 2 returned **SW=9000 with
+  full records**: IMPU r1..r4 = 60 B (`rec_size=60`), P-CSCF r1..r2 = 200 B
+  (`rec_size=200`), all `80 00` + `FF` padding (**empty TLV80: unprovisioned
+  on this WOM SIM** — IMS public identities / P-CSCF not stored in ISIM).
+  ARR `6F06` r1 = 80 B (`rec_size=80`, SW=9000) with real access-rule TLVs
+  (`80 01 1a a4 06 83 01 0a 95 01 08 80 01 01 90 00 84 01 d4 a4 06 ...`).
+- READ BINARY (`02 B0 00 00 FF`) failed with **SW=6700 (wrong length)** on
+  IMPI/DOMAIN/IST/AD because Le=255 exceeded file size and SELECT's FCP was
+  left pending (`61xx`) instead of retrieving it via GET RESPONSE.
+- Session Type 8 (LCS1) QMI `0x0020`/`0x0021`/`0x0024` all failed with
+  `INVALID_ARG(48)` because `path_len=0` (empty File Path TLV) is rejected.
+- Real QMI UIM TLV layout confirmed from raw bytes: header `d[0]` type=2,
+  `d[1..2]` txn LE, `d[3..4]` msg LE, `d[5..6]` tlv_len LE; Result TLV is
+  **tag `0x02`** (len 4); `0x003B` APDU response TLV `0x10` = u16 LE len +
+  data+SW; `0x0042` Select Response TLV `0x12` = u8 len + FCP, SW TLV `0x11`,
+  channel TLV `0x10` (u8). Session types (libqmi `qmi-enums-uim.h`): 0=PRIMARY_GW_PROV,
+  4=NONPROV_SLOT_1, 6=CARD_SLOT_1, 8=LOGICAL_CHANNEL_SLOT_1. FCP tags (pySim
+  `ts_102_221.py`): `0x80`=File Size (u16 BE), `0x81`=Total File Size,
+  `0x82`=File Descriptor (`v[0]` byte0 low 3 bits structure 1=transparent
+  2=linear-fixed, `v[1]`=0x21, `v[2..3]`=rec_len BE, `v[4]`=num_rec),
+  `0x83`=File Identifier (FID). Additional ADF ISIM FIDs from pySim
+  `ts_31_103.py` / `ts_31_103_shared.py` / `ts_31_102.py`: IMSDCI `6F0B`,
+  FromPreferred `6FF7` (trans), IMSConfigData `6FF8` (BER-TLV transparent),
+  XCAPConfigData `6FFC` (BER-TLV transparent), WebRTCURI `6FFA` (lin fixed),
+  MuDMiD `6FFE` (BER-TLV transparent), UICCIARI `6FE7` (lin fixed, TLV 0x80
+  string), GBANL `6FD7` (lin fixed, service 2), NAFKCA `6FDD` (lin fixed,
+  TLV 0x80 BSF FQDN).
+
+**1022 generated & locally compiled 0/1 failed**:
+`xnu/patches/1022-ginkgo-sim-isim-get-response-size.patch`, verified
+byte-identical via `git apply` on `tmp/verify1022` (`tmp/work1022` source).
+243 table steps (111 GSM/USIM prefix + 75 Prong B channel-2 APDUs + 57 Prong A
+native QMI). Prong B: `OPEN-LC-ISIM-FCI` then per file SELECT (P1=00 P2=04)
+-> GET RESPONSE (`02 C0 00 00 <sw2>` via `p->aid==10`) -> READ with exact Le
+from FCP (`uim_note_fcp` in `uim_rx` tracks SW1/SW2, FCP `0x80`/`0x82`/`0x83`,
+skips chunk-2 READ BINARY past file size). Prong A (after channel 2 is done):
+`ACT-PROV-ISIM` (`0x0038` sess=0, ISIM AID, activate=1, slot=1, 600 ms settle)
+then `0x0024`/`0x0020`/`0x0021` with `aid=2` (ISIM AID in Session TLV) across
+8 `(sess, path)` combinations (non-empty `path` `3F00`, `3F00 7FFE`, `3F00 7FFF`
+with sess 0, 6, 8 and `aid=9` `{8,1,2}`). Decoder updated for `61xx` OK, FCP
+summary, BER-TLV summaries, ARR/IST/TLV80 parsing (regression-tested on
+`uim19-log.txt`: same 100 OK / 51 errors).
