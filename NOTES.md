@@ -2964,3 +2964,13 @@ APDU channel id was never sent. 1017/1018: `topaz: inject parse=0 conf=''`,
 `topaz: backboardd starts without DYLD_INSERT_LIBRARIES` (no `topaz_inject`
 boot arg in our cmdline); no `TopazGPU` lines in this ring (GPU init not
 reached / logged before ring window).
+
+Added `xnu/patches/1019-ginkgo-sim-apdu-channel2.patch` (commit `f985566`,
+compiled 0/1, verified on `tmp/verify1019/xnu`): `0x003B` takes Channel ID
+from `p->path[0]` (log too), all ISIM steps use `{0x02}` = channel 2, and
+four SELECT EF framing variants on 6F02 (ch=2, ch=2 + procedure bytes
+TLV 0x11=0, no Channel ID TLV, ch=1) diagnose any remaining INVALID_ARG(48).
+CI watcher `tmp/retry_ci_1019.sh` / `tmp/ci1019-retry.log`, attempt 1 =
+run `52361951793`. Next: once green -> `xnu/out-1019`, `tmp/build_1019audio.py`
+(`ginkgo-v0gz-modem4-audio44.img`), confirm boot with user, decode
+`tmp/logarea54.bin`.
