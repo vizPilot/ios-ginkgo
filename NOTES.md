@@ -2981,3 +2981,8 @@ run `52361951793`. Next: once green -> `xnu/out-1019`, `tmp/build_1019audio.py`
 `tmp/build_1019audio.py` -> `shim/out/ginkgo-v0gz-modem4-audio44.img`
 (6553600 B, sha256 `693f9b1870f4dbd45692e8e3f9495f8611d4b15995226c85f18f74539ead846e`,
 VERIFY_OK). Awaiting user confirmation for temporary `fastboot boot`.
+
+**1019 audio44 temporary boot (2026-12-28).** User confirmed;
+`fastboot.exe boot D:\ginkgo-ios\shim\out\ginkgo-v0gz-modem4-audio44.img`
+-> OKAY 0.193 s (total 0.359 s). Awaiting user returning to OrangeFox to
+pull `tmp/logarea54.bin` (dd skip=52236993 count=8193 from `userdata`).
