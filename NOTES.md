@@ -2974,3 +2974,10 @@ CI watcher `tmp/retry_ci_1019.sh` / `tmp/ci1019-retry.log`, attempt 1 =
 run `52361951793`. Next: once green -> `xnu/out-1019`, `tmp/build_1019audio.py`
 (`ginkgo-v0gz-modem4-audio44.img`), confirm boot with user, decode
 `tmp/logarea54.bin`.
+
+**1019 CI green (2026-12-28): run `52361951793`** on head `67ca45b`;
+`xnu-kernel` -> `xnu/out-1019/` (`kernel.development.sweet` sha256
+`958bf78200c31e2675e962a466a33250366f44c07ea24c777d82560f5f935cfe`);
+`tmp/build_1019audio.py` -> `shim/out/ginkgo-v0gz-modem4-audio44.img`
+(6553600 B, sha256 `693f9b1870f4dbd45692e8e3f9495f8611d4b15995226c85f18f74539ead846e`,
+VERIFY_OK). Awaiting user confirmation for temporary `fastboot boot`.
