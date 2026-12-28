@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Tue, 29 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1021: ginkgo SIM - TS 102 221 SELECT and LCS1 reads
+
+1020 proved Open Logical Channel (0x0042) selects ADF ISIM on channel 2
+(SW=9000) and Channel ID TLV 0x10=2 with APDU CLA=0x02 is accepted by QMI,
+but SELECT EF returned SW=6B00 (wrong P1/P2) and every READ BINARY /
+READ RECORD returned SW=6986 ("command not allowed: no EF selected").
+Cause: we sent GSM 11.11 SELECT P1=0x02 (select EF), which is reserved on
+ETSI TS 102 221 (UICC) where MF/DF/EF selection by FID uses P1=0x00, and
+we omitted the trailing Le=0x00 byte when requesting FCP.
+
+Fix the 0x003B APDU builder to emit TS 102 221 APDUs on logical channel 2
+(CLA=0x02, TLV 0x10=2):
+- SELECT by FID: 02 A4 00 P2 02 <fid_hi> <fid_lo> [00] (P2=04 FCP, else 00)
+- SELECT by AID (aid==3): 02 A4 04 P2 <len> <aid> 00 (16B ISIM or 7B AID)
+- READ BINARY: 02 B0 <off_hi> <off_lo> <len> (Le=255 reads to EOF)
+- READ RECORD: 02 B2 <rec> 04 <len>
+
+Request ADF ISIM FCI in Open Logical Channel (TLV 0x11 = 2), then sweep
+TS 31.103 ADF ISIM files with their real structure/FIDs: IMPI 6F02 (trans),
+DOMAIN 6F03 (trans), IMPU 6F04 (lin fixed, records 1..4), IST 6F07 (trans),
+AD 6FAD (trans), P-CSCF 6F09 (lin fixed, records 1..2, not 6FD7 which is
+GBA NAF List), ARR 6F06 (lin fixed).
+
+Also probe QMI Read Transparent (0x0020), Read Record (0x0021) and Get
+File Attributes (0x0024) directly with Session Type 8
+(QMI_UIM_SESSION_TYPE_LOGICAL_CHANNEL_SLOT_1) using Session TLV 0x01
+encodings {8, 1, <ch=2>} (aid==9), {8, 0} and {8, 16, ISIM AID} with empty
+file path, as an alternative to raw APDUs.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5865,6 +5865,7 @@
+ 		0xa0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x04, 0xff,
+ 		0x56, 0xf0, 0x01, 0x89, 0x00, 0x00, 0x01, 0xff
+ 	};
++	static const uint8_t lc_chan_aid[] = { 0x02 };
+ 	/* mid, sess, aid (0 none, 1 USIM, 2 ISIM), file, path_len,
+ 	 * path (LE 16-bit words), record no, read/record length, name */
+ 	static const struct uim_step {
+@@ -5990,26 +5991,51 @@
+ 		{ 0x0020, 0, 1, 0x6F60, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PLMNwAcT" },
+ 		{ 0x0024, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF-attr" },
+ 		{ 0x0020, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF" },
+-		{ 0x0042, 1, 2, 0x0000, 0, {}, 0, 0, "OPEN-LC-ISIM" },
+-		/* 1020: CLA low nibble = logical channel 2 for ISO 7816-4 APDUs */
+-		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL2-P2FCI-IMPI" },
+-		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 4, 0, "ISIM-SEL2-P2NO-IMPI" },
+-		/* Full ISIM sequence on logical channel 2 */
+-		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL-IMPI" },
+-		{ 0x003B, 1, 5, 0x6F02, 1, {0x02}, 0, 200, "ISIM-RD-IMPI" },
+-		{ 0x003B, 1, 6, 0x6F02, 1, {0x02}, 1, 100, "ISIM-RREC-IMPI" },
+-		{ 0x003B, 1, 4, 0x6F03, 1, {0x02}, 0, 0, "ISIM-SEL-DOMAIN" },
+-		{ 0x003B, 1, 5, 0x6F03, 1, {0x02}, 0, 200, "ISIM-RD-DOMAIN" },
+-		{ 0x003B, 1, 6, 0x6F03, 1, {0x02}, 1, 100, "ISIM-RREC-DOMAIN" },
+-		{ 0x003B, 1, 4, 0x6F04, 1, {0x02}, 0, 0, "ISIM-SEL-IMPU" },
+-		{ 0x003B, 1, 5, 0x6F04, 1, {0x02}, 0, 200, "ISIM-RD-IMPU" },
+-		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 1, 100, "ISIM-RREC-IMPU" },
+-		{ 0x003B, 1, 4, 0x6F07, 1, {0x02}, 0, 0, "ISIM-SEL-IST" },
+-		{ 0x003B, 1, 5, 0x6F07, 1, {0x02}, 0, 200, "ISIM-RD-IST" },
+-		{ 0x003B, 1, 6, 0x6F07, 1, {0x02}, 1, 100, "ISIM-RREC-IST" },
+-		{ 0x003B, 1, 4, 0x6F06, 1, {0x02}, 0, 0, "ISIM-SEL-ARR" },
+-		{ 0x003B, 1, 5, 0x6F06, 1, {0x02}, 0, 200, "ISIM-RD-ARR" },
+-		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 1, 100, "ISIM-RREC-ARR" },
++		/* 1021: Open ADF ISIM logical channel with FCI requested (TLV 0x11=2 -> Select Response TLV 0x12) */
++		{ 0x0042, 1, 2, 0x0000, 0, {}, 0, 2, "OPEN-LC-ISIM-FCI" },
++		/* Ensure ADF ISIM is current DF on channel 2 (P1=04 by AID, P2=04 FCP + Le=00) */
++		{ 0x003B, 1, 3, 0x0000, 1, {0x02}, 4, 0, "ISIM-SEL-ADF-AID16" },
++		{ 0x003B, 1, 3, 0x0007, 1, {0x02}, 4, 0, "ISIM-SEL-ADF-AID7" },
++		/* TS 31.103 ADF ISIM files: SELECT by FID (P1=00, P2=04 FCP) then READ in same channel 2 */
++		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 4, 0, "ISIM-SEL-IMPI" },
++		{ 0x003B, 1, 5, 0x6F02, 1, {0x02}, 0, 255, "ISIM-RD-IMPI" },
++		{ 0x003B, 1, 4, 0x6F03, 1, {0x02}, 4, 0, "ISIM-SEL-DOMAIN" },
++		{ 0x003B, 1, 5, 0x6F03, 1, {0x02}, 0, 255, "ISIM-RD-DOMAIN" },
++		{ 0x003B, 1, 4, 0x6F07, 1, {0x02}, 4, 0, "ISIM-SEL-IST" },
++		{ 0x003B, 1, 5, 0x6F07, 1, {0x02}, 0, 255, "ISIM-RD-IST" },
++		{ 0x003B, 1, 4, 0x6FAD, 1, {0x02}, 4, 0, "ISIM-SEL-AD" },
++		{ 0x003B, 1, 5, 0x6FAD, 1, {0x02}, 0, 255, "ISIM-RD-AD" },
++		{ 0x003B, 1, 4, 0x6F04, 1, {0x02}, 4, 0, "ISIM-SEL-IMPU" },
++		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 1, 255, "ISIM-RREC-IMPU-r1" },
++		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 2, 255, "ISIM-RREC-IMPU-r2" },
++		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 3, 255, "ISIM-RREC-IMPU-r3" },
++		{ 0x003B, 1, 6, 0x6F04, 1, {0x02}, 4, 255, "ISIM-RREC-IMPU-r4" },
++		{ 0x003B, 1, 4, 0x6F09, 1, {0x02}, 4, 0, "ISIM-SEL-PCSCF" },
++		{ 0x003B, 1, 6, 0x6F09, 1, {0x02}, 1, 255, "ISIM-RREC-PCSCF-r1" },
++		{ 0x003B, 1, 6, 0x6F09, 1, {0x02}, 2, 255, "ISIM-RREC-PCSCF-r2" },
++		{ 0x003B, 1, 4, 0x6F06, 1, {0x02}, 4, 0, "ISIM-SEL-ARR" },
++		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 1, 255, "ISIM-RREC-ARR-r1" },
++		/* Fallback SELECT P2=00 (no FCP) for IMPI */
++		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SELP0-IMPI" },
++		{ 0x003B, 1, 5, 0x6F02, 1, {0x02}, 0, 255, "ISIM-RD-P0-IMPI" },
++		/* Session Type 8 (LOGICAL_CHANNEL_SLOT_1): aid=9 -> {8,1,2}, aid=0 -> {8,0}, aid=2 -> {8,16,ISIM_AID} */
++		{ 0x0024, 8, 9, 0x6F02, 0, {}, 0, 0, "ISIM8-ATTR-IMPI-AID8CH" },
++		{ 0x0024, 8, 0, 0x6F02, 0, {}, 0, 0, "ISIM8-ATTR-IMPI-AID0" },
++		{ 0x0024, 8, 2, 0x6F02, 0, {}, 0, 0, "ISIM8-ATTR-IMPI-ISIM" },
++		{ 0x0020, 8, 9, 0x6F02, 0, {}, 0, 0, "ISIM8-CH2-RD-IMPI" },
++		{ 0x0020, 8, 9, 0x6F03, 0, {}, 0, 0, "ISIM8-CH2-RD-DOMAIN" },
++		{ 0x0021, 8, 9, 0x6F04, 0, {}, 1, 0, "ISIM8-CH2-RREC-IMPU-r1" },
++		{ 0x0020, 8, 2, 0x6F02, 0, {}, 0, 0, "ISIM8-ISAID-RD-IMPI" },
++		{ 0x0020, 8, 2, 0x6F03, 0, {}, 0, 0, "ISIM8-ISAID-RD-DOMAIN" },
++		{ 0x0021, 8, 2, 0x6F04, 0, {}, 1, 0, "ISIM8-ISAID-RREC-IMPU-r1" },
++		{ 0x0020, 8, 0, 0x6F02, 0, {}, 0, 0, "ISIM8-NOAID-RD-IMPI" },
++		{ 0x0020, 8, 0, 0x6F03, 0, {}, 0, 0, "ISIM8-NOAID-RD-DOMAIN" },
++		{ 0x0021, 8, 0, 0x6F04, 0, {}, 1, 0, "ISIM8-NOAID-RREC-IMPU-r1" },
++		{ 0x0020, 8, 9, 0x6F07, 0, {}, 0, 0, "ISIM8-CH2-RD-IST" },
++		{ 0x0020, 8, 9, 0x6FAD, 0, {}, 0, 0, "ISIM8-CH2-RD-AD" },
++		{ 0x0021, 8, 9, 0x6F04, 0, {}, 2, 0, "ISIM8-CH2-RREC-IMPU-r2" },
++		{ 0x0021, 8, 9, 0x6F09, 0, {}, 1, 0, "ISIM8-CH2-RREC-PCSCF-r1" },
++		{ 0x0021, 8, 9, 0x6F06, 0, {}, 1, 0, "ISIM8-CH2-RREC-ARR-r1" },
+ 	};
+ 
+ 
+@@ -6056,6 +6082,8 @@
+ 			aid = usim_aid; aid_len = 16;
+ 		} else if (p->aid == 2) {
+ 			aid = isim_aid; aid_len = 16;
++		} else if (p->aid == 9) {
++			aid = lc_chan_aid; aid_len = 1; /* LCS1: AID field carries logical channel id */
+ 		}
+ 		if (p->mid == 0x0038) {
+ 			/* Change Provisioning Session: TLV 0x01 {session_type, activate},
+@@ -6095,25 +6123,36 @@
+ 				pkt[n] = 0x11; pkt[n + 1] = 1;
+ 				pkt[n + 3] = (uint8_t)p->rd_len; n += 4;
+ 			} else {
+-				uint8_t apdu[24];
++				static const uint8_t isim_aid7[] = { 0xa0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x04 };
++				uint8_t apdu[40];
+ 				uint8_t al = 0;
+ 				uint16_t tl;
+ 				uint16_t one = 1;
+ 				uint8_t cla = (uint8_t)(p->path_len ? p->path[0] : 0); /* ISO 7816-4 CLA low nibble = logical channel */
+ 				if (p->aid == 3) {
++					const uint8_t *sa = (p->file == 0x0007) ? isim_aid7 : isim_aid;
++					uint8_t sal = (p->file == 0x0007) ? 7 : 16;
++					/* ETSI TS 102 221 SELECT by DF name (AID): P1=04, P2=rec_no (04=FCP), Le=00 */
+ 					apdu[0] = cla; apdu[1] = 0xA4; apdu[2] = 0x04;
+-					apdu[3] = 0x00; apdu[4] = aid_len;
+-					memcpy(apdu + 5, aid, aid_len);
+-					al = (uint8_t)(5 + aid_len);
++					apdu[3] = (uint8_t)p->rec_no; apdu[4] = sal;
++					memcpy(apdu + 5, sa, sal);
++					apdu[5 + sal] = 0x00;
++					al = (uint8_t)(6 + sal);
+ 				} else if (p->aid == 4) {
+ 					uint8_t hi = (uint8_t)(p->file >> 8), lo = (uint8_t)p->file;
+-					apdu[0] = cla; apdu[1] = 0xA4; apdu[2] = 0x02;
++					/* ETSI TS 102 221 SELECT by FID: P1=00 (P1=02 is GSM 11.11 only -> 6B00 on UICC) */
++					apdu[0] = cla; apdu[1] = 0xA4; apdu[2] = 0x00;
+ 					apdu[3] = (uint8_t)p->rec_no; apdu[4] = 0x02;
+ 					apdu[5] = hi; apdu[6] = lo;
+ 					al = 7;
++					if (p->rec_no != 0) { /* P2=04 (FCP): append Le=00 so card returns FCP */
++						apdu[7] = 0x00;
++						al = 8;
++					}
+ 				} else if (p->aid == 5) {
+-					apdu[0] = cla; apdu[1] = 0xB0; apdu[2] = 0x00;
+-					apdu[3] = 0x00; apdu[4] = (uint8_t)p->rd_len;
++					apdu[0] = cla; apdu[1] = 0xB0;
++					apdu[2] = (uint8_t)(p->rec_no >> 8); apdu[3] = (uint8_t)p->rec_no;
++					apdu[4] = (uint8_t)p->rd_len;
+ 					al = 5;
+ 				}
+ 				if (p->aid == 6) {
