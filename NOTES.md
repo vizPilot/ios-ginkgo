@@ -3085,3 +3085,17 @@ parse FCP, `TLV80` strings, P-CSCF IPv4/IPv6/FQDN, IST services and accept
 `SW=6282` data reads (regression-tested on `uim18-log.txt`: same
 93/36). CI script `tmp/retry_ci_1021.sh`, image script
 `tmp/build_1021audio.py` (`TAG=modem4-audio46`, kernel `xnu/out-1021/`).
+
+1021 status update: compiled locally **0 of 1 files failed**
+(`tmp/cc1021`), `git apply` verified byte-identical on `tmp/verify1021`.
+Committed patch `17cf326` + notes `cbf2ee8` and pushed to `mine ginkgo`
+(branch head `17cf326`, tracked tree clean). CI watcher running in
+background via `wsl.exe -e bash /mnt/d/ginkgo-ios/tmp/retry_ci_1021.sh 12`
+(shell `sh_2beedd519001LU8U6tPAxvdjJi`, log `tmp/ci1021-retry.log`).
+Device still untouched in OrangeFox recovery; permanent boot `audio27`.
+Next when CI green: `gh run download <run> --repo vizPilot/ios-ginkgo -n
+xnu-kernel -D xnu/out-1021`, `python3 tmp/build_1021audio.py` ->
+`shim/out/ginkgo-v0gz-modem4-audio46.img`, ask user confirmation before
+temporary `fastboot boot` (remind 1-3 min then back to OrangeFox), pull
+`tmp/logarea56.bin`, `tools/sweet-log.py tmp/logarea56.bin tmp/uim19-log.txt
+512`, `tmp/decode_sim_files.py tmp/uim19-log.txt > tmp/uim19-decoded.txt`.
