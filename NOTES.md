@@ -2935,3 +2935,13 @@ diagnostics). `xnu-kernel` artifact downloaded to `xnu/out-1016/`:
 VERIFY_OK, same cmdline as audio42). Awaiting user confirmation before
 temporary `fastboot boot`; device still in OrangeFox, permanent boot
 untouched (`audio27`).
+
+**1016+1017+1018 audio43 temporary boot (2026-12-28).** User confirmed;
+`fastboot.exe boot D:\ginkgo-ios\shim\out\ginkgo-v0gz-modem4-audio43.img`
+-> OKAY 0.193 s (total 0.499 s). Platform-tools had been cleaned from
+Temp, so re-downloaded `platform-tools-latest-windows.zip` (8188601 B) and
+re-extracted `fastboot.exe` 37.0.3 / `adb.exe` into
+`C:\Users\vicen\AppData\Local\Temp\opencode\pt\platform-tools`.
+Device is now booting iOS (no adb/fastboot enumeration); awaiting the user
+returning it to OrangeFox/fastboot to pull `tmp/logarea53.bin` (dd
+skip=52236993 count=8193 from `userdata`).
