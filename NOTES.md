@@ -3032,3 +3032,56 @@ permanent boot still `audio27`. Awaiting user confirmation before temporary
 `fastboot.exe boot D:\ginkgo-ios\shim\out\ginkgo-v0gz-modem4-audio45.img`
 -> OKAY 0.193 s (total 0.359 s). Awaiting user returning to OrangeFox to
 pull `tmp/logarea55.bin` (dd skip=52236993 count=8193 from `userdata`).
+
+
+**1020 boot decode (`audio45`, 2026-12-28): 93 OK, 36 errors, 129/129
+responses.** `tmp/logarea55.bin` -> `tmp/uim18-log.txt` (flush #22,
+339323 B) -> `tmp/uim18-decoded.txt` (re-decoded with updated
+`tmp/decode_sim_files.py` -> `tmp/uim18-decoded-v2.txt`). `OPEN-LC-ISIM`
+still opens channel 2 with card `SW=9000`. With APDU CLA=`0x02` AND Channel
+ID TLV `0x10`=2, QMI returns Operation Result OK (our `ERR(0,0,SW=...)` is
+**card** status, not QMI error), but SELECT EF still returns `SW=6B00`
+for both P2=00 and P2=04 (`6F02/6F03/6F04/6F07/6F06`), and all
+READ BINARY / READ RECORD return `SW=6986`.
+
+Root cause found from Osmocom `pySim` (`ts_102_221.py`, `commands.py`,
+`ts_31_103.py`, verified from raw.githubusercontent.com):
+- ETSI TS 102 221 (UICC) `SELECT` by FID uses **P1=0x00**, P2=0x04 (return
+  FCP) and a trailing **Le=0x00** byte (`02 A4 00 04 02 <fid> 00`).
+  `P1=0x02` (select EF) was GSM 11.11 only and is RFU on UICC -> `6B00`.
+- `SW=6986` in TS 102 221 literally means **"Command not allowed (no EF
+  selected)"**: because SELECT failed, channel 2 had ADF ISIM selected
+  (from `0x0042`) but no EF current -> reads rejected with `6986`.
+- ADF ISIM real files per `ts_31_103.py`: IMPI `6F02` (transparent, TLV
+  tag `0x80` UTF-8 NAI), DOMAIN `6F03` (transparent, TLV `0x80` domain),
+  IMPU `6F04` (**linear fixed**, records, TLV `0x80` `sip:`/`tel:` URI),
+  IST `6F07` (transparent service table), AD `6FAD` (transparent), ARR
+  `6F06` (linear fixed), **P-CSCF is `6F09`** (linear fixed, TLV `0x80`
+  type u8 0=FQDN/1=IPv4/2=IPv6 + address; `6FD7` in ISIM is GBANL, whereas
+  `6FD7` was USIM PCSCF). pySim `read_record` uses `02 B2 <rec> 04 <len>`,
+  `read_binary` uses `02 B0 <off16> <len>`; Le larger than remaining data
+  returns file data plus `SW=6282` (end of file/record before Le bytes).
+- Additional independent path: QMI UIM Session Type **`8` =
+  `LOGICAL_CHANNEL_SLOT_1` (`LCS1`)** (confirmed in libqmi
+  `qmi-enums-uim.h` and oFono `drivers/qmimodem/uim.h` `QMI_UIM_SESSION_TYPE_LCS1
+  = 0x08`) lets `0x0020`/`0x0021`/`0x0024` read directly over the opened
+  logical channel; Session TLV `0x01` is `{sess_type u8, aid_len u8,
+  aid[]}` where LCS1 can carry the logical channel id in `aid` (to probe:
+  `{8,1,2}`, `{8,0}`, `{8,16,ISIM_AID}`). Also `0x0042` FCI input TLV `0x11`
+  = 2 (`QMI_UIM_FILE_CONTROL_INFORMATION_FCI`) requests Select Response
+  TLV `0x12` (ADF ISIM FCP).
+- Reference check: `lpac` (`driver/apdu/qmi_common.c`) also opens via
+  `0x0042` (slot+AID) and sends `0x003B` with slot TLV `0x01`, APDU TLV
+  `0x02`, Channel ID TLV `0x10` (no procedure bytes TLV).
+
+**1021 in progress:** `xnu/patches/1021-ginkgo-sim-isim-ts102221-select.patch`
+(applied + verified identical on `tmp/verify1021/xnu`, source in
+`tmp/work1021`, 151 total steps = 111 base + 40 ISIM/LCS1 steps):
+`OPEN-LC-ISIM-FCI` (TLV `0x11`=2) -> SELECT ADF ISIM by AID (16B & 7B) ->
+per-file TS 102 221 SELECT (`P1=00`, `P2=04` FCP + Le=00, plus P2=00
+fallback) immediately followed by its READ in channel 2 -> Session Type 8
+reads via `0x0024`/`0x0020`/`0x0021` (path_len=0). Decoder updated to
+parse FCP, `TLV80` strings, P-CSCF IPv4/IPv6/FQDN, IST services and accept
+`SW=6282` data reads (regression-tested on `uim18-log.txt`: same
+93/36). CI script `tmp/retry_ci_1021.sh`, image script
+`tmp/build_1021audio.py` (`TAG=modem4-audio46`, kernel `xnu/out-1021/`).
