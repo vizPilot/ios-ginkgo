@@ -3027,3 +3027,8 @@ skip=52236993 count=8193 from `userdata`), decode with `tools/sweet-log.py`
 VERIFY_OK). Built while the user was out; device untouched in OrangeFox,
 permanent boot still `audio27`. Awaiting user confirmation before temporary
 `fastboot boot` and `tmp/logarea55.bin` decode.
+
+**1020 audio45 temporary boot (2026-12-28).** User confirmed;
+`fastboot.exe boot D:\ginkgo-ios\shim\out\ginkgo-v0gz-modem4-audio45.img`
+-> OKAY 0.193 s (total 0.359 s). Awaiting user returning to OrangeFox to
+pull `tmp/logarea55.bin` (dd skip=52236993 count=8193 from `userdata`).
