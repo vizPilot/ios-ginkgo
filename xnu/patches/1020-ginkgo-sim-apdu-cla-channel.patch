@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Tue, 29 Dec 2026 00:00:00 -0300
+Subject: [PATCH] 1020: ginkgo SIM - encode logical channel in APDU CLA
+
+1019 fixed the QMI Channel ID TLV 0x10 (channel 2) so Send APDU now reaches
+the card, but every SELECT EF returned SW=6B00 (wrong P1/P2) and every
+READ BINARY / READ RECORD returned SW=6986 (no EF selected): ISO 7816-4
+encodes the logical channel in the low nibble of the APDU CLA byte, which
+we left at 0x00. Set CLA = path[0] (2) for all 0x003B APDUs, allow SELECT
+EF P2 = rec_no so both FCI (P2=00) and no-FCI (P2=04) variants can be
+probed, and re-run the ISIM 6F02/6F03/6F04/6F07/6F06 sequence on channel 2.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5991,11 +5991,9 @@
+ 		{ 0x0024, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF-attr" },
+ 		{ 0x0020, 0, 1, 0x6FD7, 4, {0x00, 0x3F, 0xFF, 0x7F}, 0, 0, "USIM-PCSCF" },
+ 		{ 0x0042, 1, 2, 0x0000, 0, {}, 0, 0, "OPEN-LC-ISIM" },
+-		/* 1019: SELECT EF framing variants on IMPI to locate INVALID_ARG(48) */
+-		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL2-IMPI" },
+-		{ 0x003B, 1, 7, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL2-PROC-IMPI" },
+-		{ 0x003B, 1, 8, 0x6F02, 0, {}, 0, 0, "ISIM-SEL-NOCH-IMPI" },
+-		{ 0x003B, 1, 4, 0x6F02, 1, {0x01}, 0, 0, "ISIM-SEL1-IMPI" },
++		/* 1020: CLA low nibble = logical channel 2 for ISO 7816-4 APDUs */
++		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL2-P2FCI-IMPI" },
++		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 4, 0, "ISIM-SEL2-P2NO-IMPI" },
+ 		/* Full ISIM sequence on logical channel 2 */
+ 		{ 0x003B, 1, 4, 0x6F02, 1, {0x02}, 0, 0, "ISIM-SEL-IMPI" },
+ 		{ 0x003B, 1, 5, 0x6F02, 1, {0x02}, 0, 200, "ISIM-RD-IMPI" },
+@@ -6085,7 +6083,7 @@
+ 			/* Open Logical Channel (0x0042): slot, AID (u8 len), FCI.
+ 			 * Send APDU (0x003B): slot, APDU (u16 len), channel id.
+ 			 * p->sess = slot, p->aid = AID/APDU selector,
+-			 * p->path[0] = channel id (for 0x003B), p->rd_len = FCI / read length. */
++			 * p->path[0] = channel id (for 0x003B, also CLA low nibble), p->rd_len = FCI / read length. */
+ 			if (p->mid == 0x0042) {
+ 				uint16_t al = (uint16_t)(1 + aid_len);
+ 				pkt[n] = 0x01; pkt[n + 1] = 1;
+@@ -6101,24 +6099,25 @@
+ 				uint8_t al = 0;
+ 				uint16_t tl;
+ 				uint16_t one = 1;
++				uint8_t cla = (uint8_t)(p->path_len ? p->path[0] : 0); /* ISO 7816-4 CLA low nibble = logical channel */
+ 				if (p->aid == 3) {
+-					apdu[0] = 0x00; apdu[1] = 0xA4; apdu[2] = 0x04;
++					apdu[0] = cla; apdu[1] = 0xA4; apdu[2] = 0x04;
+ 					apdu[3] = 0x00; apdu[4] = aid_len;
+ 					memcpy(apdu + 5, aid, aid_len);
+ 					al = (uint8_t)(5 + aid_len);
+ 				} else if (p->aid == 4) {
+ 					uint8_t hi = (uint8_t)(p->file >> 8), lo = (uint8_t)p->file;
+-					apdu[0] = 0x00; apdu[1] = 0xA4; apdu[2] = 0x02;
+-					apdu[3] = 0x00; apdu[4] = 0x02;
++					apdu[0] = cla; apdu[1] = 0xA4; apdu[2] = 0x02;
++					apdu[3] = (uint8_t)p->rec_no; apdu[4] = 0x02;
+ 					apdu[5] = hi; apdu[6] = lo;
+ 					al = 7;
+ 				} else if (p->aid == 5) {
+-					apdu[0] = 0x00; apdu[1] = 0xB0; apdu[2] = 0x00;
++					apdu[0] = cla; apdu[1] = 0xB0; apdu[2] = 0x00;
+ 					apdu[3] = 0x00; apdu[4] = (uint8_t)p->rd_len;
+ 					al = 5;
+ 				}
+ 				if (p->aid == 6) {
+-					apdu[0] = 0x00; apdu[1] = 0xB2;
++					apdu[0] = cla; apdu[1] = 0xB2;
+ 					apdu[2] = (uint8_t)p->rec_no; apdu[3] = 0x04;
+ 					apdu[4] = (uint8_t)p->rd_len;
+ 					al = 5;
