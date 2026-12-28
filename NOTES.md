@@ -2945,3 +2945,22 @@ re-extracted `fastboot.exe` 37.0.3 / `adb.exe` into
 Device is now booting iOS (no adb/fastboot enumeration); awaiting the user
 returning it to OrangeFox/fastboot to pull `tmp/logarea53.bin` (dd
 skip=52236993 count=8193 from `userdata`).
+
+**1016 boot decode (2026-12-28): 93/127 OK, 127/127 responses.** User
+returned to OrangeFox; `tmp/logarea53.bin` (4194914 B) -> `tmp/uim16-log.txt`
+(flush #30, 357966 B) -> `tmp/uim16-decoded.txt`. New files read:
+TEL-SDN (6F49, 14 x 48 B) r1 `"Ambulancias"`/131; GSM-Kc `04a14929d46c614c00`,
+GSM-ACM `000000`, GSM-CBMI `0397039911041112ff...`; USIM-OPLMNwAcT 395 B
+(79 entries, 27 PLMNs starting 730/03, 730/02, 722/340, 716/17, 724/02...),
+USIM-HPLMNwAcT (730/09 x2), USIM-PSLOCI/LOCI/AD `00ffff02`/EPSLOCI,
+USIM-ACC `0001`, USIM-HPPLMN `01`, USIM-FPLMN (4 PLMNs). Not present:
+GSM-CBMID/ARR (INTERNAL 3), USIM-GID1/GID2/PUCT/CNL/PLMNwAcT
+(NOT_PROVISIONED 16), USIM-BCCH/PCSCF (6a82, wrong path; GSM copies exist).
+`OPEN-LC-ISIM` OK again (TLV 0x10 = ch 02, TLV 0x11 = 9000), but all 15
+`0x003B Send APDU` calls returned `QMI_ERR_INVALID_ARG` (48) immediately:
+bug in 1016 - `p->path_len` was used as channel id (0 for SELECT rows, 1
+for `{2}` rows), whereas the opened logical channel is **2**, so the exact
+APDU channel id was never sent. 1017/1018: `topaz: inject parse=0 conf=''`,
+`topaz: backboardd starts without DYLD_INSERT_LIBRARIES` (no `topaz_inject`
+boot arg in our cmdline); no `TopazGPU` lines in this ring (GPU init not
+reached / logged before ring window).
