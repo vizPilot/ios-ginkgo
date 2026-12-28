@@ -2998,3 +2998,9 @@ the logical channel in the low nibble of the APDU **CLA** byte (CLA=0x02),
 which 1019 left at 0x00. Added `xnu/patches/1020-ginkgo-sim-apdu-cla-channel.patch`
 (CLA = path[0], SELECT EF P2 = rec_no for FCI/no-FCI variants), compiling
 locally in `tmp/cc1020`.
+
+`1020-ginkgo-sim-apdu-cla-channel.patch` (commit `0f9cf0d`, compiled 0/1,
+verified on `tmp/verify1020/xnu`). CI watcher `tmp/retry_ci_1020.sh` /
+`tmp/ci1020-retry.log`, attempt 1 = run `52365661001`. Next: once green ->
+`xnu/out-1020`, `tmp/build_1020audio.py` (`ginkgo-v0gz-modem4-audio45.img`),
+confirm boot, decode `tmp/logarea55.bin`.
