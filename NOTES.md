@@ -2986,3 +2986,15 @@ VERIFY_OK). Awaiting user confirmation for temporary `fastboot boot`.
 `fastboot.exe boot D:\ginkgo-ios\shim\out\ginkgo-v0gz-modem4-audio44.img`
 -> OKAY 0.193 s (total 0.359 s). Awaiting user returning to OrangeFox to
 pull `tmp/logarea54.bin` (dd skip=52236993 count=8193 from `userdata`).
+
+**1019 boot decode (2026-12-28): 93/131 OK, 131/131 responses.** User
+returned to OrangeFox; `tmp/logarea54.bin` (4194914 B) -> `tmp/uim17-log.txt`
+(flush #26, 375792 B) -> `tmp/uim17-decoded.txt`. Channel ID TLV 0x10 = 2
+is now accepted: `SELECT EF 00 A4 02 00 02 <fid>` on ch 2 returned
+**SW=6B00** (wrong P1/P2) and READ BINARY / READ RECORD returned **SW=6986**
+(no EF selected), while ch=1 gave `INVALID_ARG(48)` and procedure-bytes /
+no-channel variants gave `ACCESS_DENIED(82)`. Root cause: ISO 7816-4 encodes
+the logical channel in the low nibble of the APDU **CLA** byte (CLA=0x02),
+which 1019 left at 0x00. Added `xnu/patches/1020-ginkgo-sim-apdu-cla-channel.patch`
+(CLA = path[0], SELECT EF P2 = rec_no for FCI/no-FCI variants), compiling
+locally in `tmp/cc1020`.
