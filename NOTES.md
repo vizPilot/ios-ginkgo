@@ -2911,3 +2911,13 @@ xnu CI retry for head `0273256` (1016+1017+1018) is running via
 `tmp/retry_ci_1017.sh` / `tmp/ci1017-retry.log`. Next: once green, build
 temp image `ginkgo-v0gz-modem4-audio43.img` with `tmp/build_1016audio.py`,
 confirm boot with user, then decode `tmp/logarea53.bin`.
+
+**Resumed 2026-12-28.** The queued attempt 2 run `52138216713` also failed
+after 15m4s with the same macOS arm64 runner capacity annotation ("The job
+was not acquired by Runner of type hosted even after multiple attempts");
+code was never built. Relaunched `bash tmp/retry_ci_1017.sh 10` (background
+shell `sh_2bdc1f9f3001VLa7Wz8ZOyU8Fx`), attempt 1 = run `52350731268`
+(queued at 17:45:41Z, head `92b2a10`, 1016+1017+1018). Device unchanged in
+OrangeFox recovery. Next: wait for a green xnu run, then `gh run download
+<id> --repo vizPilot/ios-ginkgo -n xnu-kernel -D xnu/out-1016` and
+`python3 tmp/build_1016audio.py` to produce `audio43`.
