@@ -3099,3 +3099,5 @@ xnu-kernel -D xnu/out-1021`, `python3 tmp/build_1021audio.py` ->
 temporary `fastboot boot` (remind 1-3 min then back to OrangeFox), pull
 `tmp/logarea56.bin`, `tools/sweet-log.py tmp/logarea56.bin tmp/uim19-log.txt
 512`, `tmp/decode_sim_files.py tmp/uim19-log.txt > tmp/uim19-decoded.txt`.
+
+**1021 CI green:** run `52406166575` (conclusion success). Kernel downloaded to `xnu/out-1021/` (`kernel.development.sweet` sha256 `8a43e60435361b52b6d4f0b543e77c4e84cce244bfb47b4d20f462d977721b41`); `tmp/build_1021audio.py` built `shim/out/ginkgo-v0gz-modem4-audio46.img` (sha256 `c8d148dd1631371f1983a043df3794a990c3cc6e707fd6449c98d6140cb32366`, VERIFY_OK). Device still in OrangeFox, permanent boot `audio27` untouched; awaiting user confirmation for temporary boot.
