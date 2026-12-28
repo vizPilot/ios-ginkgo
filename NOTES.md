@@ -3017,3 +3017,13 @@ green, `gh run download 52365661001 --repo vizPilot/ios-ginkgo -n xnu-kernel
 `fastboot boot`; pull `tmp/logarea55.bin` with Windows `adb.exe` (dd
 skip=52236993 count=8193 from `userdata`), decode with `tools/sweet-log.py`
 + `tmp/decode_sim_files.py`.
+
+**1020 CI green (2026-12-28): run `52371015769`** on head `72432b0`
+(after 2 macOS runner-capacity failures `52365661001`, `52368351647`).
+`xnu-kernel` -> `xnu/out-1020/` (`kernel.development.sweet` sha256
+`bc424cc3cc61865d01cf5ff43b7ca929b2a6a400f2e73736a0f54e7c4bb0e720`);
+`tmp/build_1020audio.py` -> `shim/out/ginkgo-v0gz-modem4-audio45.img`
+(6553600 B, sha256 `31106af2f5400ad63cd906dff0c030861ecb116db63460f256d210bbd0c598a6`,
+VERIFY_OK). Built while the user was out; device untouched in OrangeFox,
+permanent boot still `audio27`. Awaiting user confirmation before temporary
+`fastboot boot` and `tmp/logarea55.bin` decode.
