@@ -3004,3 +3004,16 @@ verified on `tmp/verify1020/xnu`). CI watcher `tmp/retry_ci_1020.sh` /
 `tmp/ci1020-retry.log`, attempt 1 = run `52365661001`. Next: once green ->
 `xnu/out-1020`, `tmp/build_1020audio.py` (`ginkgo-v0gz-modem4-audio45.img`),
 confirm boot, decode `tmp/logarea55.bin`.
+
+**Paused 2026-12-28 (user went out).** Tracked tree clean at `1b6b69c`
+(pushed to `mine ginkgo`). Device in OrangeFox recovery; permanent boot
+still `audio27`, untouched. Background CI watcher `tmp/retry_ci_1020.sh`
+(shell `sh_2be0fd3bf001jv4GH6FsYZikmy`) still running: attempt 1 run
+`52365661001` (head `1b6b69c`, 1020 CLA patch) was queued at 19:10:39Z.
+On resume: check `tmp/ci1020-retry.log` / `gh run view 52365661001`; if
+green, `gh run download 52365661001 --repo vizPilot/ios-ginkgo -n xnu-kernel
+-D xnu/out-1020` and `python3 tmp/build_1020audio.py` ->
+`shim/out/ginkgo-v0gz-modem4-audio45.img`; ask user to confirm temporary
+`fastboot boot`; pull `tmp/logarea55.bin` with Windows `adb.exe` (dd
+skip=52236993 count=8193 from `userdata`), decode with `tools/sweet-log.py`
++ `tmp/decode_sim_files.py`.
