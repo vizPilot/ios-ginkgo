@@ -3234,3 +3234,55 @@ Note: `audio47` cmdline is unchanged (no `topaz_inject`), includes 1022 ISIM
 sweep + 1017/1018 GPU/exec-inject patches. To enter OrangeFox reliably after
 fastboot, `fastboot reboot recovery` is NOT reliable on this ABL — user used
 manual button combo.
+
+
+## Handoff - ISIM EF_ARR `6F06` decoded (2026-12-29, offline analysis of uim20 log)
+
+No device boot, flash, or reboot was performed. Analysis done purely on `tmp/uim20-log.txt` (from
+kernel `1022` / `audio47` boot) plus ETSI TS 102 221 V17.0.0 and ETSI TS 102 222 V17.0.0 official PDFs
+and pySim `ts_102_221.py` (decoder cross-checked against pySim unit vectors and TS 102 221 Annex G examples).
+
+Artifacts (untracked in `tmp/`): `tmp/decode_arr_6f06.py` (standalone decoder, validates 80 B records and
+`FF` padding with 0 leftover bytes), `tmp/arr_6f06_decoded.txt` (full human-readable report).
+
+### Verified facts (observations)
+- `EF_ARR 6F06` FCP: size 560 B, `rec_len=80` (`0x50`), `num_rec=7`, `8B` self-ref -> record `1`.
+  Only records **1-3** were read in 1022 (`ISIM-RREC-ARR-r1..r3`, all `SW=9000`). Records **4-7 unread**.
+  MF `EF_ARR` `2F06` (referenced by ADF ISIM FCP `8B = 2F06 rec 29`) was **never read**.
+- ARR `8B` tag in FCP maps each file to `ARR file ID + record number`:
+  - Record 1 protects: `ARR 6F06` itself.
+  - Record 2 protects: `IMPI 6F02`, `DOMAIN 6F03`, `IMPU 6F04`, `P-CSCF 6F09`, `GBANL 6FD7`.
+  - Record 3 protects: `IST 6F07`, `NAFKCA 6FDD`.
+  - Record 4 (**unread**) protects: `AD 6FAD`. Records 5-7 have no mapping among FCPs read.
+- Record contents (trailing `FF` padding removed) and decoded AM-DO / SC-DO (ETSI TS 102 221 cl. 9.2/9.5):
+  - **r1** (`80011AA40683010A95010880010190008401D4A40683010A950108`):
+    - `80 01 1A` (ACTIVATE `44` + DEACTIVATE `04` + UPDATE/ERASE `D6`/`DC`) -> **ADM1** (`A4` keyref `0x0A`, `95 01 08` verify).
+    - `80 01 01` (READ/BINARY/RECORD/SEARCH) -> **ALWAYS** (`90 00`).
+    - `84 01 D4` (**RESIZE FILE** `INS D4`, TS 102 222 cl. 6.10 — NOT `DELETE FILE`, which is `E4`!) -> **ADM1**.
+    - Unlisted bits/commands (`WRITE BINARY`/`APPEND RECORD` `0x04`, `TERMINATE EF` `0x20`, `DELETE FILE` `E4`): **NEVER** by default (TS 102 221 cl. 9.2.2).
+  - **r2** (`80011AA40683010A950108800101A406830101950108`):
+    - `80 01 1A` -> **ADM1**.
+    - `80 01 01` -> **PIN1** (keyref `0x01`, verify).
+    - `WRITE/APPEND`, `DELETE FILE`, `TERMINATE EF` -> **NEVER** (unlisted).
+  - **r3** (`80015AA40683010A950108800101A406830101950108`):
+    - `80 01 5A` (`0x5A` = `0x40` DELETE FILE `E4` + `0x1A` activate/deactivate/update) -> **ADM1**.
+    - `80 01 01` -> **PIN1** (keyref `0x01`).
+    - `WRITE/APPEND`, `TERMINATE EF` -> **NEVER** (unlisted).
+- Why reads of `IMPI`/`DOMAIN`/`IMPU`/`P-CSCF`/`GBANL` (r2) and `IST`/`NAFKCA` (r3) returned `SW=9000`
+  without any `VERIFY` APDU (observed) — **NOT** because PIN1 was verified:
+  - ADF ISIM FCP `C6` = `90 01 40 83 01 01 83 01 81` (observed). Per TS 102 221 cl. 9.5.2 bit `b8` = first
+    `83` keyref (`0x01` = PIN1) = `0` -> **PIN1 is DISABLED**; bit `b7` = second `83` keyref (`0x81` = local PIN2)
+    = `1` -> local PIN2 enabled.
+  - Per TS 102 221 cl. 11.1.11 (`DISABLE PIN`), files protected by a disabled PIN become accessible as if
+    `ALWAYS`. So effective READ of all files using r1/r2/r3 is **open without PIN right now**.
+- All modifications (`UPDATE`/`ERASE`, `ACTIVATE`/`DEACTIVATE`, `DELETE` where listed, `RESIZE FILE`) require
+  **ADM1** (operator admin PIN; unknown value — do NOT brute-force, 3 wrong tries block ADM1). No write APDUs sent.
+- Conclusion on ISIM provisioning: `IMPI 6F02`, `DOMAIN 6F03`, `IMPU 6F04`, `P-CSCF 6F09` empty contents are
+  **real unprovisioned data** (reads allowed and returned `SW=9000`, not security errors `6982`/`9808`).
+  WOM SIM (`89560900000784614701`) has ISIM unprovisioned (IST=`00000000`, 0 ISIM services).
+
+### Unfinished / next optional step (needs explicit user confirmation for boot)
+- To read remaining ARR `6F06` records **r4-r7** (r4 governs `AD 6FAD`) and MF ARR `2F06` **record 29**
+  (governs ADF ISIM selection itself; `2F06` lives under MF `3F00` on logical channel 2 / `MF` context per
+  TS 102 221 cl. 9.2.7), extend the ch-2 APDU sweep table in kernel patch (currently `1022` table only reads
+  ARR r1-r3) or do a `fastboot boot` test image with explicit user approval. Current `boot` remains `audio47`.
