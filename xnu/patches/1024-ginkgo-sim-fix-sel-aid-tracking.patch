@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Tue, 29 Dec 2026 10:45:00 -0300
+Subject: [PATCH] 1024: fix uim_cur_apdu_aid reset in Send APDU branch, read MF ARR r1/r2
+
+1023 (audio48, CI 52530391511) booted and all channel-2 SELECT + GET RESPONSE
+worked (including MF 3F00 and 2F06!), mapping AD->ARR r4, GBABP/SMS/SMSS/SMSR/SMSP
+to ARR r5 (GBAUAPI absent, 6A82), and reading FCP of MF 2F06 (rec_len=110,
+num_rec=34, self 8B=2f0601; MF 3F00 has 8B=2f0602). However, all READ steps were
+skipped by the stale-EF guard because a late cleanup edit placed
+'uim_cur_apdu_aid = 0;' immediately after qrtr_send() in the 0x0042/0x003B
+branch, right after setting it to p->aid; therefore uim_rx never saw aid in
+{3,4,11} and never set uim_sel_valid = true.
+
+Fix that stray reset (keep uim_cur_apdu_aid = p->aid across the 0x003B response
+window; other non-0x003B send branches still reset it to 0). Log SELECT state
+transitions and last SW on skips. Also read MF 2F06 record 1 (self ARR of 2F06)
+and record 2 (ARR of MF 3F00) alongside record 29 (ARR of ADF ISIM). Strictly
+read-only (SELECT, GET RESPONSE, READ BINARY, READ RECORD).
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -5934,6 +5934,9 @@
+ 	}
+ 	if (txn == uim_last_txn && msg == 0x003B &&
+ 	    (uim_cur_apdu_aid == 3 || uim_cur_apdu_aid == 4 || uim_cur_apdu_aid == 11)) {
++		LOG("t=%u ms: uim: SELECT state txn %u aid %u sw=%02x%02x fid=%04x -> %s", g_ms, txn,
++		    uim_cur_apdu_aid, uim_last_sw1, uim_last_sw2, uim_fcp_fid,
++		    (uim_last_sw1 == 0x61 || uim_last_sw1 == 0x90) ? "VALID" : "INVALID");
+ 		if (uim_last_sw1 == 0x61 || uim_last_sw1 == 0x90) {
+ 			uim_sel_valid = true;
+ 		} else {
+@@ -6193,10 +6196,14 @@
+ 		{ 0x003B, 1, 4, 0x2F06, 1, {0x02}, 4, 0, "MF-SEL-ARR2F06" },
+ 		{ 0x003B, 1, 10, 0x2F06, 1, {0x02}, 0, 0, "MF-GR-ARR2F06" },
+ 		{ 0x003B, 1, 6, 0x2F06, 1, {0x02}, 29, 255, "MF-RREC-ARR2F06-r29" },
++		{ 0x003B, 1, 6, 0x2F06, 1, {0x02}, 1, 255, "MF-RREC-ARR2F06-r1" },
++		{ 0x003B, 1, 6, 0x2F06, 1, {0x02}, 2, 255, "MF-RREC-ARR2F06-r2" },
+ 		/* Fallback: SELECT by path from MF (P1=08, path=2F06) if not already selected */
+ 		{ 0x003B, 1, 11, 0x2F06, 1, {0x02}, 4, 0, "MF-SELPATH-ARR2F06" },
+ 		{ 0x003B, 1, 10, 0x2F06, 1, {0x02}, 0, 0, "MF-GR-ARR2F06-PATH" },
+ 		{ 0x003B, 1, 6, 0x2F06, 1, {0x02}, 29, 255, "MF-RREC-ARR2F06-PATH-r29" },
++		{ 0x003B, 1, 6, 0x2F06, 1, {0x02}, 1, 255, "MF-RREC-ARR2F06-PATH-r1" },
++		{ 0x003B, 1, 6, 0x2F06, 1, {0x02}, 2, 255, "MF-RREC-ARR2F06-PATH-r2" },
+ 		/* 1022 Prong A: native QMI 0x0020/0x0021/0x0024 using ISIM AID (after channel-2 APDUs are done) */
+ 		{ 0x0038, 0, 2, 0x0000, 0, {}, 1, 1, "ACT-PROV-ISIM" },
+ 		{ 0x0024, 0, 2, 0x6F02, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-ATTR-IMPI-P0-7FFE" },
+@@ -6298,7 +6305,9 @@
+ 			snprintf(skipbuf, sizeof(skipbuf), "prev SW=%02x%02x, no 61xx pending", uim_last_sw1, uim_last_sw2);
+ 			skip_why = skipbuf;
+ 		} else if ((p->aid == 5 || p->aid == 6) && !uim_sel_valid) {
+-			skip_why = "last SELECT failed (stale EF read prevented)";
++			snprintf(skipbuf, sizeof(skipbuf), "no valid SELECT (sw=%02x%02x, stale EF read prevented)",
++			    uim_last_sw1, uim_last_sw2);
++			skip_why = skipbuf;
+ 		} else if (p->aid == 6 && uim_fcp_reclen == 0) {
+ 			skip_why = "no FCP rec_len for selected EF";
+ 		} else if (p->aid == 6 && uim_fcp_numrec > 0 && p->rec_no > uim_fcp_numrec) {
+@@ -6474,7 +6483,6 @@
+ 			}
+ 			uim_cur_apdu_aid = (p->mid == 0x003B) ? p->aid : 0;
+ 			qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
+-			uim_cur_apdu_aid = 0;
+ 			uim_last_txn = t;
+ 			uim_waiting = true;
+ 			uim_idx++;
