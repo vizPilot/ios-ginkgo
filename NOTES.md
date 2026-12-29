@@ -3286,3 +3286,10 @@ Artifacts (untracked in `tmp/`): `tmp/decode_arr_6f06.py` (standalone decoder, v
   (governs ADF ISIM selection itself; `2F06` lives under MF `3F00` on logical channel 2 / `MF` context per
   TS 102 221 cl. 9.2.7), extend the ch-2 APDU sweep table in kernel patch (currently `1022` table only reads
   ARR r1-r3) or do a `fastboot boot` test image with explicit user approval. Current `boot` remains `audio47`.
+
+**1023 ISIM ARR r4-r7 + MF 2F06 r29 sweep committed (2026-12-29).**
+Patch `xnu/patches/1023-ginkgo-sim-arr-full-and-mf-2f06.patch` committed as `874d75e` and pushed to `mine` (`vizPilot/ios-ginkgo` branch `ginkgo`). `1022` patch and permanent `boot` `audio47` untouched.
+Read-only changes on ch 2 (after 1022 ISIM steps, before Prong A native QMI): read `6F06` r4-r7 right after r3 while 6F06 is selected; probe 6 remaining TS 31.103 EFs (`GBABP 6FD5`, `SMS 6F3C`, `SMSS 6F43`, `SMSR 6F47`, `SMSP 6F42`, `GBAUAPI 6F0A`) with SELECT+GR+1 sample read for `8B` ARR mapping; then MF `3F00` SELECT(+GR) -> `2F06` SELECT+GR+RREC r29 (exact FCP `rec_len` as Le), fallback SELECT by path from MF (`P1=08`, `aid=11`) + GR + RREC r29 if `2F06` not already selected.
+Guards: `uim_sel_valid` tracked from SELECT SW (`61xx`/`9000`), cleared on failed SELECT/timeout; `GET RESPONSE` skipped unless last `SW1=0x61`; `READ` skipped when `!uim_sel_valid` or `rec > numrec` or no FCP `reclen`. `READ RECORD` uses FCP `rec_len` as Le.
+Verified locally: `git apply` clean + byte-identical on pristine post-1022 `TopazModem.cpp`; local cross-compile (`tmp/xnu-cc-local.py`) `0 of 1 files failed`; `tmp/sim1023.py` state simulation passed 5 scenarios with zero stale reads; `tmp/decode_arr_1023.py` regression on `uim20-log.txt` reproduced r1-r3 identically.
+CI pipeline `tmp/ci1023_pipeline.py` running single-watcher build + `audio48` packaging (`tmp/ci1023-pipeline.log`). Device remains untouched in OrangeFox recovery (`1803370c`). Temporary `fastboot boot` requires explicit user confirmation.
