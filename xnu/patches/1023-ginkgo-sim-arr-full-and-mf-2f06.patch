@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: vizPilot <vizpilot@local>
+Date: Tue, 29 Dec 2026 10:00:00 -0300
+Subject: [PATCH] 1023: ginkgo SIM - finish ISIM ARR 6F06 r4-r7 and read MF 2F06 r29
+
+1022 (audio47) proved ADF ISIM ARR 6F06 has 7 records (rec_len 80) and decoded
+r1 (ARR self: read ALWAYS, 1A ops + RESIZE ADM1, WRITE/DELETE/TERMINATE NEVER),
+r2 (IMPI/DOMAIN/IMPU/P-CSCF/GBANL: read PIN1 [disabled -> ALWAYS], 1A ADM1),
+r3 (IST/NAFKCA: same as r2 plus DELETE FILE ADM1), and mapped AD 6FAD to r4 via
+FCP tag 8B, while ADF ISIM FCP tag 8B = 2f 06 1d points to MF EF_ARR (2F06)
+record 29. Per ETSI TS 102 221 Table 13.5, MF EF_ARR 2F06 READ access is ALWAYS.
+
+Changes (strictly read-only: SELECT, GET RESPONSE, READ BINARY, READ RECORD):
+1. Read 6F06 records 4..7 immediately after r3 while 6F06 is still selected.
+2. Probe the six remaining TS 31.103 ADF ISIM EFs not yet selected on channel 2
+   (GBABP 6FD5, SMS 6F3C, SMSS 6F43, SMSR 6F47, SMSP 6F42, GBAUAPI 6F0A) with
+   SELECT + GET RESPONSE (FCP tag 8B maps them to their ARR record) plus one
+   sample read, to identify which files own ARR records 5..7.
+3. After all ADF ISIM channel-2 work is done, select MF (3F00) then MF 2F06 and
+   read record 29 using exact FCP rec_len as Le; fallback SELECT by path from
+   MF (P1=08, path=2F06, aid==11) if 2F06 is not already selected with FCP.
+4. Safety guards on channel-2 APDUs: track uim_sel_valid on SELECT SW (61xx/9000),
+   clear SW/FCP cache on failed SELECT/timeout, only send GET RESPONSE when last
+   SW1=61, and skip READ BINARY / READ RECORD when SELECT failed (fixes stale-EF
+   reads seen in 1022 for absent UICCIARI/WEBRTC) or rec_no > FCP numrec or no
+   FCP rec_len. READ RECORD uses exact FCP rec_len as Le when 1..255.
+---
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -739,6 +739,8 @@
+ static uint8_t uim_last_sw1, uim_last_sw2;
+ static uint16_t uim_fcp_size, uim_fcp_reclen, uim_fcp_fid;
+ static uint8_t uim_fcp_numrec, uim_fcp_fd0;
++static bool uim_sel_valid;
++static uint8_t uim_cur_apdu_aid;
+ 
+ static void
+ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -5894,6 +5896,10 @@
+ 	}
+ 
+ 	/* Track card SW and FCP from 0x003B / 0x0042 responses for 1022. */
++	if ((msg == 0x003B || msg == 0x0042) && txn == uim_last_txn) {
++		uim_last_sw1 = 0;
++		uim_last_sw2 = 0;
++	}
+ 	{
+ 		uint32_t off = 7, end = 7 + (uint32_t)l;
+ 		if (end > len)
+@@ -5926,6 +5932,18 @@
+ 			off += 3u + tl;
+ 		}
+ 	}
++	if (txn == uim_last_txn && msg == 0x003B &&
++	    (uim_cur_apdu_aid == 3 || uim_cur_apdu_aid == 4 || uim_cur_apdu_aid == 11)) {
++		if (uim_last_sw1 == 0x61 || uim_last_sw1 == 0x90) {
++			uim_sel_valid = true;
++		} else {
++			uim_sel_valid = false;
++			uim_fcp_size = 0;
++			uim_fcp_reclen = 0;
++			uim_fcp_numrec = 0;
++			uim_fcp_fid = 0;
++		}
++	}
+ }
+ 
+ /* One UIM Get Card Status (0x002f, no input TLVs) with a locally chosen client id
+@@ -6126,6 +6144,11 @@
+ 		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 1, 255, "ISIM-RREC-ARR-r1" },
+ 		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 2, 255, "ISIM-RREC-ARR-r2" },
+ 		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 3, 255, "ISIM-RREC-ARR-r3" },
++		/* 1023: finish reading ADF ISIM EF_ARR 6F06 records 4..7 while 6F06 is selected */
++		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 4, 255, "ISIM-RREC-ARR-r4" },
++		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 5, 255, "ISIM-RREC-ARR-r5" },
++		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 6, 255, "ISIM-RREC-ARR-r6" },
++		{ 0x003B, 1, 6, 0x6F06, 1, {0x02}, 7, 255, "ISIM-RREC-ARR-r7" },
+ 		{ 0x003B, 1, 4, 0x6FDD, 1, {0x02}, 4, 0, "ISIM-SEL-NAFKCA" },
+ 		{ 0x003B, 1, 10, 0x6FDD, 1, {0x02}, 0, 0, "ISIM-GR-NAFKCA" },
+ 		{ 0x003B, 1, 6, 0x6FDD, 1, {0x02}, 1, 255, "ISIM-RREC-NAFKCA-r1" },
+@@ -6143,6 +6166,37 @@
+ 		{ 0x003B, 1, 10, 0x6FD7, 1, {0x02}, 0, 0, "ISIM-GR-GBANL" },
+ 		{ 0x003B, 1, 6, 0x6FD7, 1, {0x02}, 1, 255, "ISIM-RREC-GBANL-r1" },
+ 		{ 0x003B, 1, 6, 0x6FD7, 1, {0x02}, 2, 255, "ISIM-RREC-GBANL-r2" },
++		/* 1023: remaining TS 31.103 ADF ISIM EFs (map ARR r5-r7 via FCP 8B + sample content) */
++		{ 0x003B, 1, 4, 0x6FD5, 1, {0x02}, 4, 0, "ISIM-SEL-GBABP" },
++		{ 0x003B, 1, 10, 0x6FD5, 1, {0x02}, 0, 0, "ISIM-GR-GBABP" },
++		{ 0x003B, 1, 5, 0x6FD5, 1, {0x02}, 0, 255, "ISIM-RD-GBABP" },
++		{ 0x003B, 1, 4, 0x6F3C, 1, {0x02}, 4, 0, "ISIM-SEL-SMS" },
++		{ 0x003B, 1, 10, 0x6F3C, 1, {0x02}, 0, 0, "ISIM-GR-SMS" },
++		{ 0x003B, 1, 6, 0x6F3C, 1, {0x02}, 1, 255, "ISIM-RREC-SMS-r1" },
++		{ 0x003B, 1, 4, 0x6F43, 1, {0x02}, 4, 0, "ISIM-SEL-SMSS" },
++		{ 0x003B, 1, 10, 0x6F43, 1, {0x02}, 0, 0, "ISIM-GR-SMSS" },
++		{ 0x003B, 1, 5, 0x6F43, 1, {0x02}, 0, 255, "ISIM-RD-SMSS" },
++		{ 0x003B, 1, 4, 0x6F47, 1, {0x02}, 4, 0, "ISIM-SEL-SMSR" },
++		{ 0x003B, 1, 10, 0x6F47, 1, {0x02}, 0, 0, "ISIM-GR-SMSR" },
++		{ 0x003B, 1, 6, 0x6F47, 1, {0x02}, 1, 255, "ISIM-RREC-SMSR-r1" },
++		{ 0x003B, 1, 4, 0x6F42, 1, {0x02}, 4, 0, "ISIM-SEL-SMSP" },
++		{ 0x003B, 1, 10, 0x6F42, 1, {0x02}, 0, 0, "ISIM-GR-SMSP" },
++		{ 0x003B, 1, 6, 0x6F42, 1, {0x02}, 1, 255, "ISIM-RREC-SMSP-r1" },
++		{ 0x003B, 1, 4, 0x6F0A, 1, {0x02}, 4, 0, "ISIM-SEL-GBAUAPI" },
++		{ 0x003B, 1, 10, 0x6F0A, 1, {0x02}, 0, 0, "ISIM-GR-GBAUAPI" },
++		{ 0x003B, 1, 6, 0x6F0A, 1, {0x02}, 1, 255, "ISIM-RREC-GBAUAPI-r1" },
++		/* 1023: MF EF_ARR (2F06) record 29 referenced by ADF ISIM FCP tag 8B = 2f 06 1d.
++		 * TS 102 221 Table 13.5: MF EF_ARR READ = ALW. Placed after all ADF ISIM work so
++		 * selecting MF on channel 2 cannot disturb ISIM FID selections. */
++		{ 0x003B, 1, 4, 0x3F00, 1, {0x02}, 4, 0, "MF-SEL-3F00" },
++		{ 0x003B, 1, 10, 0x3F00, 1, {0x02}, 0, 0, "MF-GR-3F00" },
++		{ 0x003B, 1, 4, 0x2F06, 1, {0x02}, 4, 0, "MF-SEL-ARR2F06" },
++		{ 0x003B, 1, 10, 0x2F06, 1, {0x02}, 0, 0, "MF-GR-ARR2F06" },
++		{ 0x003B, 1, 6, 0x2F06, 1, {0x02}, 29, 255, "MF-RREC-ARR2F06-r29" },
++		/* Fallback: SELECT by path from MF (P1=08, path=2F06) if not already selected */
++		{ 0x003B, 1, 11, 0x2F06, 1, {0x02}, 4, 0, "MF-SELPATH-ARR2F06" },
++		{ 0x003B, 1, 10, 0x2F06, 1, {0x02}, 0, 0, "MF-GR-ARR2F06-PATH" },
++		{ 0x003B, 1, 6, 0x2F06, 1, {0x02}, 29, 255, "MF-RREC-ARR2F06-PATH-r29" },
+ 		/* 1022 Prong A: native QMI 0x0020/0x0021/0x0024 using ISIM AID (after channel-2 APDUs are done) */
+ 		{ 0x0038, 0, 2, 0x0000, 0, {}, 1, 1, "ACT-PROV-ISIM" },
+ 		{ 0x0024, 0, 2, 0x6F02, 4, {0x00,0x3F,0xFE,0x7F}, 0, 0, "ISIMQ-ATTR-IMPI-P0-7FFE" },
+@@ -6211,6 +6265,13 @@
+ 		if (g_ms >= uim_next_ms + 800) {
+ 			LOG("t=%u ms: uim: timeout txn %u, continuing", g_ms, uim_last_txn);
+ 			uim_waiting = false;
++			uim_sel_valid = false;
++			uim_last_sw1 = 0;
++			uim_last_sw2 = 0;
++			uim_fcp_size = 0;
++			uim_fcp_reclen = 0;
++			uim_fcp_numrec = 0;
++			uim_fcp_fid = 0;
+ 			uim_idx++;
+ 			uim_next_ms = g_ms + 10;
+ 		}
+@@ -6230,6 +6291,29 @@
+ 		uim_next_ms = g_ms + 2;
+ 		return;
+ 	}
++	if (p->mid == 0x003B && p->path_len && p->path[0] == 2) {
++		const char *skip_why = NULL;
++		char skipbuf[48];
++		if (p->aid == 10 && uim_last_sw1 != 0x61) {
++			snprintf(skipbuf, sizeof(skipbuf), "prev SW=%02x%02x, no 61xx pending", uim_last_sw1, uim_last_sw2);
++			skip_why = skipbuf;
++		} else if ((p->aid == 5 || p->aid == 6) && !uim_sel_valid) {
++			skip_why = "last SELECT failed (stale EF read prevented)";
++		} else if (p->aid == 6 && uim_fcp_reclen == 0) {
++			skip_why = "no FCP rec_len for selected EF";
++		} else if (p->aid == 6 && uim_fcp_numrec > 0 && p->rec_no > uim_fcp_numrec) {
++			snprintf(skipbuf, sizeof(skipbuf), "rec %u > FCP numrec %u", p->rec_no, uim_fcp_numrec);
++			skip_why = skipbuf;
++		} else if (p->aid == 11 && uim_sel_valid && uim_fcp_fid == p->file) {
++			skip_why = "target FID already selected (fallback not needed)";
++		}
++		if (skip_why) {
++			LOG("t=%u ms: uim: skip %s (%s)", g_ms, p->name, skip_why);
++			uim_idx++;
++			uim_next_ms = g_ms + 2;
++			return;
++		}
++	}
+ 	uint8_t pkt[128];
+ 	uint32_t n = 7;
+ 	uint16_t t = uim_txn++;
+@@ -6273,6 +6357,7 @@
+ 			LOG("t=%u ms: uim: request txn %u msg %04x %s sess %u aid %u slot %u (%u B)",
+ 			    g_ms, t, p->mid, p->name, p->sess, aid_len, p->rec_no, n);
+ 			qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
++			uim_cur_apdu_aid = 0;
+ 			uim_last_txn = t;
+ 			uim_waiting = true;
+ 			uim_idx++;
+@@ -6321,6 +6406,13 @@
+ 						apdu[7] = 0x00;
+ 						al = 8;
+ 					}
++				} else if (p->aid == 11) {
++					uint8_t hi = (uint8_t)(p->file >> 8), lo = (uint8_t)p->file;
++					/* TS 102 221 SELECT by path from MF (P1=08): path is FID only, no 3F00 prefix (cl. 8.4.2) */
++					apdu[0] = cla; apdu[1] = 0xA4; apdu[2] = 0x08;
++					apdu[3] = (uint8_t)p->rec_no; apdu[4] = 0x02;
++					apdu[5] = hi; apdu[6] = lo; apdu[7] = 0x00;
++					al = 8;
+ 				} else if (p->aid == 5) {
+ 					uint32_t off = p->rec_no;
+ 					uint32_t le = p->rd_len ? p->rd_len : 255;
+@@ -6344,9 +6436,12 @@
+ 					al = 5;
+ 				}
+ 				if (p->aid == 6) {
++					uint8_t rle = (uint8_t)p->rd_len;
++					if (uim_fcp_reclen >= 1 && uim_fcp_reclen <= 255)
++						rle = (uint8_t)uim_fcp_reclen;
+ 					apdu[0] = cla; apdu[1] = 0xB2;
+ 					apdu[2] = (uint8_t)p->rec_no; apdu[3] = 0x04;
+-					apdu[4] = (uint8_t)p->rd_len;
++					apdu[4] = rle;
+ 					al = 5;
+ 				}
+ 				pkt[n] = 0x01; pkt[n + 1] = 1;
+@@ -6371,11 +6466,15 @@
+ 			LOG("t=%u ms: uim: request txn %u msg %04x %s slot %u aid %u ch %u file %04x (%u B)",
+ 			    g_ms, t, p->mid, p->name, p->sess, aid_len,
+ 			    p->path_len ? p->path[0] : 0, p->file, n);
+-			if (p->mid == 0x0042 || p->aid == 3 || p->aid == 4) {
++			if (p->mid == 0x0042 || p->aid == 3 || p->aid == 4 || p->aid == 11) {
+ 				uim_fcp_size = 0;
+ 				uim_fcp_reclen = 0;
++				uim_fcp_numrec = 0;
++				uim_fcp_fid = 0;
+ 			}
++			uim_cur_apdu_aid = (p->mid == 0x003B) ? p->aid : 0;
+ 			qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
++			uim_cur_apdu_aid = 0;
+ 			uim_last_txn = t;
+ 			uim_waiting = true;
+ 			uim_idx++;
+@@ -6420,6 +6519,7 @@
+ 		    p->path_len, p->rec_no, p->rd_len, n);
+ 	}
+ 	qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, pkt, n);
++	uim_cur_apdu_aid = 0;
+ 	uim_last_txn = t;
+ 	uim_waiting = true;
+ 	uim_idx++;
