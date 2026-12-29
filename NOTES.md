@@ -3168,3 +3168,49 @@ Paused 2026-12-28 (user out to park). Tracked tree clean, pushed to mine ginkgo 
 **1022 CI green:** run `52419617913` (head `31c1af8` patch; watcher retried 4 failures then success). Kernel downloaded to `xnu/out-1022/` (`kernel.development.sweet` sha256 `3cdf46b80776ab5dfb80c60b6c4851e16217f6eebaf650eaef732db6505e522a`, SHA256SUMS verified); `tmp/build_1022audio.py` built `shim/out/ginkgo-v0gz-modem4-audio47.img` (sha256 `3743a576eb3943f573554e62172dd8155effe033c2c9cb9eb47c1741a28a6536`, VERIFY_OK). Device still in OrangeFox, permanent boot `audio27` untouched. **Do not fastboot boot without explicit user confirmation** (user was out; ask when back).
 
 **1022 audio47 temporary boot (2026-12-29).** User returned and confirmed; fastboot boot ginkgo-v0gz-modem4-audio47.img -> OKAY boot (0.193 s, total 0.547 s) using C:\Users\vicen\AppData\Local\Android\Sdk\platform-tools\fastboot.exe (opencode temp fastboot missing, adb present). Remind user 1-3 min then back to OrangeFox; next pull tmp/logarea57.bin (dd skip=52236993 count=8193) and decode -> tmp/uim20-log.txt / tmp/uim20-decoded.txt.
+
+
+**1022 boot decode (`audio47`, 2026-12-29): 130 OK, 109 errors, 239/239
+responses.** `tmp/logarea57.bin` (4194914 B) -> `tmp/uim20-log.txt` (flush
+#28, 392691 B) -> `tmp/uim20-decoded.txt`. Channel-2 APDU path (1022
+GET RESPONSE + FCP-sized READ) worked:
+- `OPEN-LC-ISIM-FCI` -> ch=2 SW=9000; `SELECT ADF ISIM by AID16` -> `SW=612b`
+  then `GET RESPONSE` returned FCP (`DF no-info fd=7821 AID=a0000000871004ff56f00189000001ff LCSI=05`, 43 B, SW=9000).
+- `IMPI 6F02` transparent size **60 B** fid=6f02 LCSI=05: READ 60 B `SW=9000`
+  = `80 00` + `FF` padding (**empty TLV80, unprovisioned**).
+- `DOMAIN 6F03` transparent size **40 B**: READ 40 B `SW=9000` empty TLV80.
+- `IST 6F07` transparent size **4 B**: READ `00 00 00 00` (`IST available
+  services (0)`) — **no ISIM services enabled**.
+- `AD 6FAD` transparent size **3 B**: `00 ff ff` (`OP_MODE=0x00`).
+- `IMPU 6F04` linear-fixed rec_len **60**, num_rec **5** (300 B): r1..r5 all
+  empty TLV80 (60 B each, SW=9000); r6 -> `6A83` (record not found). **No
+  IMS public identities stored.**
+- `P-CSCF 6F09` linear-fixed rec_len **200**, num_rec **3** (600 B): r1..r3
+  all empty TLV80 (200 B), r4 -> `6A83`. **No P-CSCF addresses stored.**
+- `ARR 6F06` linear-fixed rec_len **80**, num_rec **7**: r1 has 27 B rules +
+  FF padding, r2/r3 22 B rules — real access-rule data present.
+- `NAFKCA 6FDD` linear-fixed rec_len **128**, num_rec **3**: r1..r2 all FF
+  (unprovisioned). `GBANL 6FD7` rec_len **250**, num_rec **10**: r1..r2 all FF.
+- `UICCIARI 6FE7`, `WEBRTC 6FFA`: SELECT returned `6A82` (file not found),
+  but subsequent READ RECORD still returned `9000` with all-FF 128 B records
+  (stale EF selection after failed SELECT — note for 1023: only READ after
+  SELECT SW=9000/61xx/6282; skip read when SELECT failed).
+- `IMSDCI 6F0B`, `FROMPREF 6FF7`, `IMSCFG 6FF8`, `XCAPCFG 6FFC`, `MUDMID 6FFE`:
+  SELECT `6A82` (file not found on this ISIM) / GET RESPONSE `6F00` / READ
+  `6700` / READ255 `6B00` as expected for absent files.
+- Prong A (native QMI, ISIM AID): `ACT-PROV-ISIM` (`0x0038`) -> `ERR(1,3)
+  INTERNAL` (modem refuses ISIM AID provisioning session on this card).
+  Most `0x0020/0x0021/0x0024` with ISIM AID + non-empty paths returned
+  `ERR(1,80,SW=6A82)`. **Anomalous but interesting:** `P0-7FFF` (sess=0,
+  ISIM AID, path `3F00 7FFF`) returned IST 9 B
+  `087903900087644107` (services bits set incl. 5/10/11/12/13/16 + high bits)
+  and AD 4 B `00ffff02`, and P-CSCF r1 33 B opaque — these do **not** match
+  channel-2 ISIM reads and likely map to USIM/other DF content via QMI
+  routing; treat as untrusted until confirmed by a dedicated path-aware read.
+
+**Conclusion (evidence, not guess):** ADF ISIM is present/selectable on this
+WOM Chile SIM (`89560900000784614701`, IMSI `730090078461470`) and its files
+are readable over QMI UIM + logical channel 2, but **IMPI/DOMAIN/IMPU/P-CSCF
+are unprovisioned (empty TLV80 / FF)** and **IST reports 0 services**. ARR is
+provisioned. This means no IMS identities are stored in ISIM on this card
+(VoLTE/IMS would need network/USIM-side provisioning, not readable here).
