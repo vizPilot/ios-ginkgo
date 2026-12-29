@@ -3214,3 +3214,23 @@ are readable over QMI UIM + logical channel 2, but **IMPI/DOMAIN/IMPU/P-CSCF
 are unprovisioned (empty TLV80 / FF)** and **IST reports 0 services**. ARR is
 provisioned. This means no IMS identities are stored in ISIM on this card
 (VoLTE/IMS would need network/USIM-side provisioning, not readable here).
+
+**Permanent boot is now `audio47` (1022), user-approved 2026-12-29.**
+Before flashing (read-only `dd` from OrangeFox) confirmed `/dev/block/by-name/boot`
+started with `audio27.img` byte-for-byte (`3c73638f...`); full 64 MiB pre-flash
+backup saved to `tmp/boot-current-backup.bin` (sha256 `387b1a8c5299fffa7862719da22f38e6d0510c5cd4f4a94f7760fb38b8a3d433`)
+and `audio27.img` still in `shim/out/`. Executed `tmp/flash_audio47.ps1`:
+`adb reboot bootloader` -> fastboot `1803370c`, `partition-size:boot` = `0x4000000`
+(64 MiB), `fastboot flash boot ginkgo-v0gz-modem4-audio47.img` OKAY, then
+`fastboot reboot recovery` (returned OKAY but Xiaomi ABL booted `boot`/system
+instead — user reported it booted into system and entered OrangeFox manually).
+Post-flash read-only `dd` of `boot[:6553600]` in OrangeFox sha256 =
+`3743a576eb3943f573554e62172dd8155effe033c2c9cb9eb47c1741a28a6536` = EXACT MATCH
+with `shim/out/ginkgo-v0gz-modem4-audio47.img`. Device currently in OrangeFox
+(`1803370c recovery`). `userdata` (iOS root), recovery, modem, persist, GPT
+untouched. Rollback commands if ever needed (in fastboot):
+`fastboot flash boot shim/out/ginkgo-v0gz-modem4-audio27.img` (or `tmp/boot-current-backup.bin`).
+Note: `audio47` cmdline is unchanged (no `topaz_inject`), includes 1022 ISIM
+sweep + 1017/1018 GPU/exec-inject patches. To enter OrangeFox reliably after
+fastboot, `fastboot reboot recovery` is NOT reliable on this ABL — user used
+manual button combo.
